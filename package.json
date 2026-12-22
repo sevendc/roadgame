@@ -1,0 +1,19 @@
+{
+  "name": "roadgame",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Static-web traffic simulator / road building game (three.js, plain JS)",
+  "scripts": {
+    "test": "node test/smoke.mjs && node test/curve.test.mjs && node test/buildtool.test.mjs",
+    "test:browser": "node test/browser.test.mjs",
+    "start": "npx --yes serve ."
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1",
+    "pngjs": "^7.0.0"
+  }
+}

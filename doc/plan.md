@@ -1,0 +1,499 @@
+# Road Planner — Traffic Simulator Game Plan
+
+> A static-web traffic simulation game built with three.js and plain JavaScript.
+> Build roads on a budget, connect districts, and keep the city moving.
+
+Status: **M1 + M1.5 + art pass v1 done** · Last updated: 2026-12-22
+
+> Next up: **Growing Districts** (planned) — districts start as one-block seeds and
+> grow with delivered traffic; landlocked districts bud new ones. Design + milestones
+> in [growth.md](growth.md). Its G1 demand refactor is a prerequisite for M2.
+
+## Implementation status
+
+- **M0 done** — index.html + three.js scene, orbit camera, grid ground, test map
+  (`js/data/maps/testmap.js`) with 3 districts + locked internal roads, road build/demolish
+  tool with hybrid snapping (45° directions, endpoints snap to roads/grid, auto T-splits
+  and crossing junctions).
+- **M1 done** — lane graph (`roadgraph.js`), A* routing with vehicle cost profiles
+  (`pathfinding.js`), IDM car-following + conflict-based junction control (`traffic.js`),
+  demand generation (`demand.js`), trip economy (`economy.js`). Verified in Node
+  (`test/smoke.mjs`, `test/stress.mjs`: 0.47 trips/s throughput, 84k sim-steps/s, no
+  overlaps/NaN over 20 sim-minutes).
+- Deferred from M0: road upgrade flow (moved to M3).
+
+### M1.5 — live with the first prototype (done 2026-12-22)
+
+Decision (2026-12-21): **do not start M2 yet.** The first prototype is playable but
+needs more time in the oven. Play-test it, fix the rough edges below, and add the
+feedback features that make the sim *readable* — only then build more systems on top.
+All four M1.5 issues shipped:
+
+1. **District roads are not on the grid (bug).** Map lines/anchors in `testmap.js` used a
+   5 m lattice (odd multiples of 5: −55, −85, −125, …) while the build grid is
+   `CELL = 10` m (`math2d.js`), so player roads snapped to a different lattice than
+   locked district roads and connections looked misaligned. Fix shipped: `testmap.js`
+   v3 rewrites every line/anchor to multiples of 10, and a regression test
+   (`test/smoke.mjs` #4) asserts all locked map vertices + anchors are grid-aligned.
+2. **Curved roads.** Shipped: drag a straight chord, then roll the mouse wheel while
+   dragging to bend it into a circular arc (zoom is suspended for the drag; wheel up =
+   bulge right, down = left, clamped to ±0.45·chord). The committed segment is an
+   ordinary sampled-arc polyline, so lanes/IDM/pathfinding/rendering all carry over
+   unchanged. Implementation: `arcPoints()` in `math2d.js`, `validatePath()` +
+   `commitPath()` (crossing splits, locked-road rejection) in `roadgraph.js`,
+   bend UI in `buildtools.js`. Dirt roads stay straight. Tests: `test/curve.test.mjs`.
+3. **Highway with live traffic.** Shipped (rev. 2026-12-22): the test map has a long
+   pre-placed interstate along the east edge (`x=260`) that runs the **full length of
+   the map** and exits at both ends — portals at `(260,−620)` / `(260,620)`, far beyond
+   the districts and the flat play band, registered as `Highway North` / `Highway South`
+   anchor groups. It has **no ramps and no district connections**: the player builds
+   every city access (Commercial's east edge is ~100 m from the interstate). The NE
+   lake sits at `(420,240)` in `terrain.js`, clear of the corridor. The map was
+   flattened for it: the flat play band widened to 240/260 m and rim hills lowered to
+   a gentle ≤24 m rise over 420 m (`terrain.js` `rimFactor`/`hillH`). Through traffic
+   flows portal→portal from the first frame; portal→district demand queues at the
+   portal (waiting cars + bubbles) until the player connects it.
+4. **Driver speech bubbles.** Shipped (`render/bubbles.js`, sprite pool with
+   pre-drawn canvas textures, global cap 26):
+   - **Destination bubble** — unrouted demand materializes as a visible *waiting
+     car* parked at its origin (portal or district exit; `demand.js`
+     `waitingCars`); it shows an icon bubble of what it wants (housing /
+     commercial / industrial / shopping / highway exit). The moment a route
+     exists, the car starts driving and the bubble disappears — routed cars stay
+     quiet. Waiting cars also render as real parked cars (`vehicles.js` reads
+     `dem.waitingCars`).
+   - **Frustration bubble** — a car crawling below ~35% of its desired speed for
+     >2.5 s pops an angry bubble (`traffic.js` Phase D), rate-limited to ~1 per car
+     per 8 s, max 2.4 s display.
+5. **Persistent residents, portal-only spawning** (added later on 2026-12-22).
+   The car lifecycle was reworked per the §4.2 model: districts are seeded with
+   permanent residents (`seedResidents`), parked cars re-roll trips from their
+   district's demand matrix in `demand.js` `parkedPhase` (the old Phase-0
+   return-home logic in `traffic.js` became the no-demand fallback), and only
+   portal-destination trips despawn (cars leave the map through the highway).
+
+**Z-fighting fix (2026-12-22, rev. 3 — final approach):** once everything sat exactly
+on the 10 m lattice, split ribbon pieces overlapped in a small square around every
+junction node and flickered. Two earlier attempts were reverted (per-segment
+`polygonOffset` — its slope term occludes cars at grazing angles; per-segment lift
+jitter — it breaks fragment identity and shimmers at distance). The final approach
+in `citymesh.js` needs no depth tricks:
+- **Geometric junction trimming (`endTrims`/`trimAtNode`/`trimPolyline`)**: at every
+  node exactly ONE road stays continuous (the widest passing through; ties broken
+  by smallest piece id) and every other piece's ribbon is pulled back to that
+  road's edge along its own tangent (oblique junctions handled). Ribbons abut
+  instead of overlapping — no coplanar quads at junctions at all. Skirts trim
+  further (+3 m) so embankment bands stay clear. Rendering-only: `net.pts` and
+  the lane graph are untouched.
+- **World-affine UVs** on ribbons and skirts (`u = (x+z)/7, v = (x−z)/7` per
+  vertex): any remaining coplanar overlap of same-material road renders
+  identical fragments — flicker is impossible regardless of depth ordering, at
+  any distance.
+- **Constant lift per group** (`locked 0.32 / player 0.24`, no jitter): locked/
+  player seams resolve in the locked road's favor; skirts sit 20 cm under the
+  ribbon plane and their outer edge tucks 12 cm under the terrain surface, so
+  skirt/ribbon and skirt/terrain boundaries stay out of depth-epsilon range.
+Verified with a headless static-scene multi-frame pixel diff (fleet + demand
+frozen): junction close-up 0.000 % changed, and every remaining diff traces to
+the animated water shader (river/lake), not roads.
+
+---
+
+## 1. Elevator Pitch
+
+The map is already there: districts (housing, industrial, commercial, shopping) with their
+own locked road networks, plus highways. The player is the traffic engineer. Using a
+budget, you draw the connecting roads — cheap dirt roads, city streets, boulevards, or
+highways. Every car is individually simulated; it spawns in its home district with a
+destination district and must actually drive there. Cars pay you when they arrive.
+Good roads → fast trips → more money → more ambitious road network. Bad design → gridlock.
+
+---
+
+## 2. Core Gameplay Loop
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│  1. OBSERVE        Inspect the map, district origins &      │
+│                    destinations, demand indicators          │
+│                          │                                  │
+│                          ▼                                  │
+│  2. BUILD          Draw road segments with the road tool    │
+│                    (choose road type). Budget decreases.    │
+│                          │                                  │
+│                          ▼                                  │
+│  3. SIMULATE       Cars spawn per district demand, pick     │
+│                    destinations, pathfind, drive.           │
+│                          │                                  │
+│                          ▼                                  │
+│  4. EARN           Completed trips pay out. Bonuses for     │
+│                    low congestion / short travel times.     │
+│                          │                                  │
+│                          ▼                                  │
+│  5. OPTIMIZE       Watch for jams, upgrade dirt→street→     │
+│                    boulevard→highway, add bypasses.         │
+│                          │                                  │
+│              ┌───────────┴───────────┐                      │
+│              ▼                       ▼                      │
+│        Objectives met            Budget spent /             │
+│        → next map / stars        traffic failing →          │
+│                                  rebuild or reroute         │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+The loop is deliberately continuous: the sim never pauses, so the player can rewatch
+traffic flow at any moment and react. Building is allowed mid-simulation.
+
+### The moment-to-moment feel
+
+- Camera is mostly elevated/angled city view (Mini Motorways / Cities in Motion feel).
+- Cars are visible as small colored low-poly meshes; congestion is readable at a glance.
+- Cars talk: unrouted cars show a destination bubble, gridlocked cars grumble — the
+  map explains itself without reading numbers (see M1.5 item 4).
+- Hovering a road segment shows live stats: cars/min, avg speed, utilization %.
+- Clicking a car follows it on its journey (nice-to-have, v2).
+
+---
+
+## 3. Road Types
+
+| Road            | Cost/tile | Max speed | Lanes              | Capacity | Notes                                   |
+|-----------------|-----------|-----------|--------------------|----------|-----------------------------------------|
+| Dirt road       | $20       | 40 km/h   | 1+1 (narrow)       | Low      | Trucks slow heavily, dust particles v2  |
+| City street     | $80       | 50 km/h   | 1+1                | Medium   | Full intersection support               |
+| Avenue/boulevard| $200      | 70 km/h   | 2+2 (median)       | High     | Buffered turn lanes at intersections    |
+| Highway         | $500      | 120 km/h  | 2+2+shoulder       | Very high| **No intersections** — on/off ramps only|
+
+Rules:
+
+- Roads snap to a coarse grid (hybrid mode): freehand drawing, vertices snap to grid
+  points; segments are restricted to 45°/90° angles. This keeps lane logic tractable
+  while roads don't feel fully rigid.
+- **Curved segments (M1.5):** street/avenue/highway segments may be drawn as circular
+  arcs — same snapping rules for endpoints, the chord bends into a smooth curve.
+  Dirt roads stay straight (visual + scope reasons, revisit later).
+- Connecting two roads of different types is allowed (dirt can connect to highway *only*
+  via a ramp cell that costs extra — cheap dirt must never short-circuit a highway).
+- Upgrading an existing segment costs the difference and briefly shows a construction
+  cone state (cars slow through it). Demolishing refunds a fraction (e.g. 30%).
+- District-internal road networks are **locked**: visible, pathfindable by cars, but not
+  buildable/editable by the player.
+
+---
+
+## 4. Districts & Maps
+
+### 4.1 Districts (fixed by map, not editable)
+
+| District   | Spawns                          | Attracts                              |
+|------------|---------------------------------|---------------------------------------|
+| Housing    | Commuters, families (wagons)    | Few                                   |
+| Industrial | Shift workers, heavy trucks     | Trucks, freight destinations          |
+| Commercial | Workers, customers              | Mid-day traffic peak                  |
+| Shopping   | Shoppers                        | Evening/weekend peak, delivery vans   |
+| Highway hub| Pass-through traffic            | Long-distance trips between far edges |
+
+Each district:
+
+- Has an existing internal road network (locked).
+- Has defined **entry/exit anchor points** on its boundary where player roads may connect.
+- Has a demand profile: rate + mix of car spawns over the in-game clock.
+
+### 4.2 Demand model
+
+**M1.5 rev.2 — portal-only spawning, persistent residents:**
+
+- The highway portals (off-map, at the ends of the interstate) are the **only
+  source of new cars**. Portal demand entries spawn traffic that drives in;
+  while the target district isn't connected the demand queues as a visible
+  waiting car with a destination bubble at the portal.
+- Every district is seeded with **persistent residents** at boot
+  (`residentsPerDistrict`). They never despawn while in a district: a parked
+  car wakes up after a rest and picks its next trip from the demand entries
+  originating in the district it is currently in (weighted by rate). Unroutable
+  choices are re-rolled after a short wait, so cut-off districts keep a churn
+  of ambient loops instead of going dead.
+- A resident trip **to a portal** despawns the car on arrival — leaving town is
+  the only way cars disappear. Inflow (portal spawns) and outflow (residents
+  choosing portal trips) balance the population; the player's connections
+  decide both.
+- Trip types: portal through-traffic (portal→portal), visitors (portal→district),
+  commuters/freight between districts, ambient intra-district loops, and
+  residents leaving via a portal. Destination is weighted (housing→industrial in
+  the morning etc. once rush-hour curves land in M2), giving the map a visible
+  daily *rhythm*.
+- Consequence for the map format: `demand` entries with `from: 'Highway …'` are
+  *spawn sources*; entries with a district `from` are *resident trip options*
+  (no spawning).
+
+### 4.3 Map structure
+
+Each map = one static JSON asset:
+
+```
+map = {
+  terrain: { grid size, elevation hints, water/blocked cells },
+  districts: [ { type, polygon area, anchor points, locked road network } ],
+  highways: [ pre-placed highway corridors ],
+  budget: starting money,
+  objectives: [ ... ],
+  par: { build cost target, avg commute target, ... }
+}
+```
+
+Map ideas (in rough difficulty order):
+
+1. **First Town** — 2 housing + 1 commercial, one broken connection, tutorial map.
+2. **Rush Hour Valley** — housing on one side, industrial on the other, one highway
+   corridor: teaches peak load and upgrade timing.
+3. **Factory Belt** — heavy truck traffic, weight-limited dirt roads, teaches road choice.
+4. **Twin Cities** — two city clusters, one shared highway, teaches ramps & flow split.
+5. **The Ring** — big shopping/commercial core ringed by housing, teaches radial design.
+
+---
+
+## 5. Vehicles
+
+All types are always available; the *mix* depends on the trip's origin/destination.
+
+| Vehicle        | Length | Max speed  | Accel | Behavior quirks                        |
+|----------------|--------|------------|-------|----------------------------------------|
+| City car       | S      | 55 km/h    | High  | Nimble, changes "lanes" eagerly        |
+| Station wagon  | M      | 50 km/h    | Med   | Family commuter, morning-heavy         |
+| Electric car   | S      | 60 km/h    | Very  | Quick off the line, silent (v2: sound) |
+| Delivery van   | M      | 50 km/h    | Med   | Stops at shopping/commercial briefly   |
+| Box truck      | L      | 45 km/h    | Low   | Avoids dirt roads when possible        |
+| Heavy truck    | XL     | 40 km/h    | Low   | Slow on inclines & dirt, long braking  |
+
+- Vehicle stats affect pathfinding cost, not just visuals: a truck pays a high penalty
+  per dirt-road tile, so it detours to paved routes if one exists — this makes road-type
+  choice *matter* beyond speed.
+- Braking distance and length affect jam formation; heavy trucks are the classic
+  jam-seed on cheap roads.
+
+---
+
+## 6. Traffic Simulation (lane-level)
+
+This is the heart of the game. Design pillars: **deterministic-ish, readable, cheap
+enough for 300–800 active cars on a mid laptop.**
+
+### 6.1 Road graph
+
+- The world compiles all road segments into a **directed lane graph**:
+  - Each road segment owns lanes as parallel, directed edges with offsets from center.
+  - Direction rule: right-hand traffic; on two-lane roads lanes are center + offset;
+    avenues/highways get a real median.
+- Nodes = lane endpoints; connections at intersections are computed from geometry
+  (turn links with priority rules) plus generated ramps for highways.
+
+### 6.2 Pathfinding
+
+- Vehicles run A* over the lane graph with a **vehicle-specific cost function**:
+  `cost = time estimate + type penalties (dirt, ramps, merges) + congestion estimate`.
+- Trips are computed once at spawn, then re-evaluated when the car hits unexpected
+  congestion (cheap periodic re-check, a few cars per tick).
+
+### 6.3 Car motion (no physics engine — kinematic model)
+
+- Car state: position along lane (arc-length param), speed, target speed.
+- **Intelligent Driver Model (IDM)**-style car following: each car reacts to the car
+  ahead in its lane; lane distance + next-link check handles queues across intersections.
+- Spawning respects capacity: if the district exit is jammed, trips queue (spillover
+  visible as backed-up district streets — great feedback for the player).
+
+### 6.4 Intersections (automatic control)
+
+- Conflict-point based: compute the intersecting pairs of turning paths.
+- Controller selection, automatic per local topology:
+  - Low traffic × low traffic → uncontrolled (priority-to-right).
+  - Arterial crosses anything → traffic lights with adaptive cycle timers.
+  - 3+ arms of arterial roads or heavy left-turn demand → roundabout template.
+- No player placement in v1 (this keeps the interface simple); automatic selection can
+  become "suggest then allow override" in v2.
+
+### 6.5 Performance strategy
+
+- Flat typed arrays for car state (SoA layout), one `update(dt)` pass.
+- Spatial hash for neighbor lookups (car-ahead is per-lane, so mostly free).
+- LOD: cars >X distance from camera skip mesh updates, use instanced meshes
+  (`THREE.InstancedMesh`) — one draw call per vehicle body type.
+- Fixed timestep sim (e.g. 10 Hz) decoupled from render; render interpolates.
+
+---
+
+## 7. Economy
+
+- **Income:** each completed trip pays `base fare × vehicle factor × speed bonus`.
+  - Speed bonus: compare actual trip time vs. free-flow estimate for that route.
+- **Costs:** building (per segment), upgrades (difference), demolition refund 30%.
+- **Interest/loans:** none in v1 — keep the economy legible.
+- HUD: budget, income/min graph (last 60s), trips completed, avg trip time, congestion index.
+
+---
+
+## 8. Objectives & Progression
+
+Score-goal maps, star ratings (1–3 stars) per objective, e.g.:
+
+- "Serve N successful commutes" 
+- "Keep average housing→industrial commute under T minutes"
+- "Keep congestion index below C during rush hour"
+- "Connect all districts" (always the base objective)
+
+Stars unlock the next map; a map select screen shows earned stars. No fail state —
+a gridlocked map is just... a badly designed city, and the player rebuilds.
+
+---
+
+## 9. Tech Architecture
+
+Static web page, **no build step**, plain JS ES modules, three.js from CDN.
+
+```
+roadgame/
+├── index.html
+├── css/
+│   └── ui.css                 # HUD, menus (plain CSS, no framework)
+├── js/
+│   ├── main.js                # boot: renderer, scene, clock, game loop
+│   ├── core/
+│   │   ├── grid.js            # snapping, hybrid road rasterization
+│   │   ├── roadgraph.js       # lane graph build, node/edge queries
+│   │   ├── pathfinding.js     # A* + vehicle cost profiles
+│   │   ├── traffic.js         # car fleet update (IDM, lanes, links)
+│   │   ├── intersections.js   # conflict points, lights/roundabout logic
+│   │   ├── economy.js         # budget, fares, stats
+│   │   ├── demand.js          # trip generation per district clock
+│   │   └── objectives.js      # goal tracking, stars
+│   ├── render/
+│   │   ├── citymesh.js        # roads, sidewalks, district zones (instanced)
+│   │   ├── vehicles.js        # InstancedMesh car pools + LOD
+│   │   └── camera.js          # orbit/pan/zoom controls
+│   ├── ui/
+│   │   ├── hud.js             # budget, stats, graphs
+│   │   ├── buildtools.js      # road tool UX: hover, drag, preview, cost
+│   │   └── inspector.js       # click road/car → stats panel
+│   └── data/
+│       ├── roads.js           # road type definitions (table above)
+│       ├── vehicles.js        # vehicle stat definitions
+│       └── maps/*.js          # map assets (JSON-ish modules)
+├── art/                        # generated assets + registry (see art-pipeline.md)
+│   ├── manifest.json           # asset registry: prompt, model, workflow, seed
+│   ├── workflows/              # ComfyUI workflow exports (API format)
+│   ├── raw/                    # untouched generator output
+│   ├── textures/               # game-ready tileable textures
+│   └── icons/                  # game-ready alpha icons
+└── doc/
+    ├── plan.md                # this file
+    ├── art-pipeline.md        # local ComfyUI texture/icon generation pipeline
+    └── (later: architecture.md, sim-model.md, map-format.md)
+```
+
+Key decisions:
+
+- **Modules not classes-everywhere:** plain functions + data objects, per the project's
+  style requirement. State lives in a few plain objects passed around explicitly.
+- **Three.js via import map** (`esm` CDN build) so no bundler is needed.
+- **Sim/render separation:** `traffic.js` knows nothing about three.js. Renders read
+  car state arrays. This also enables a future headless mode for testing.
+- **Determinism:** seeded RNG for demand spawns; same seed + same roads = same traffic
+  (makes bug reports and tuning reproducible).
+- **Input:** mouse to build (click-drag along snapped path), wheel zoom, right-drag
+  pan, middle-drag orbit. Touch later.
+
+### Data flow per frame
+
+```
+input → buildtools (commit segment) → grid → roadgraph rebuild (dirty region only)
+demand (10 Hz) → spawn queue → traffic (10 Hz fixed step)
+traffic → economy (trip completions) → objectives → hud
+traffic state → citymesh/vehicles (interpolated every frame)
+```
+
+---
+
+## 10. Visual Direction
+
+- Low-poly minimalist: flat colors, soft shadows, optional detail textures
+  (baked, from the local ComfyUI pipeline — see [art-pipeline.md](art-pipeline.md)).
+  Textures multiply over district colors so the flat, readable look stays intact;
+  the game never depends on ComfyUI at runtime.
+- Districts readable by color at a glance (housing = warm yellow, industrial = slate,
+  commercial = teal, shopping = magenta/purple).
+- Cars = tiny boxes with windshield accent; type readable by silhouette/length.
+- Light fog + slight color shift for time-of-day (the in-game clock affects sun angle).
+
+---
+
+## 11. Milestones
+
+### M0 — Playable skeleton
+- [ ] index.html + three.js scene, camera controls, grid ground
+- [ ] Load a test map with 2 districts + locked roads
+- [ ] Build tool: draw/upgrade/demolish snapped segments with cost preview
+
+### M1 — Roads are real
+- [ ] Lane graph construction from player + district roads
+- [ ] Pathfinding with vehicle cost profiles
+- [ ] IDM car following, spawn at district anchors
+
+### M1.5 — Live with the prototype (done)
+- [x] Grid-align all map data: testmap v3 on the 10 m lattice + Node assertion
+  (`test/smoke.mjs` #4) that map vertices/anchors stay grid-aligned
+- [x] Curved road segments (wheel-bend while dragging), `arcPoints`/`validatePath`/
+  `commitPath`, crossing splits + locked-road rejection, `test/curve.test.mjs`
+- [x] Pre-placed long interstate running off the map at both ends, portals as
+  the only car source; NO district connections (player builds all access)
+- [x] Persistent residents: districts seeded at boot, parked cars re-roll trips
+  from the district demand matrix, portal trips despawn on arrival
+- [x] Speech bubbles: destination bubble above visible waiting cars, frustration
+  bubble for cars crawling in traffic; per-car cooldown + global cap (26)
+- [x] Play-test pass: browser test extended (curve commit via real wheel events,
+  bubble visibility), all suites green
+
+### M2 — The city lives
+- [ ] Growth: growing districts per [growth.md](growth.md) (G1–G4)
+- [ ] Demand generation + in-game clock + rush hour curve
+- [ ] Intersections: priority rules → adaptive lights
+- [ ] Economy payouts, HUD stats
+
+### M3 — Game
+- [ ] Objectives, stars, map select
+- [ ] 3 real maps, vehicle type mix per district
+- [ ] Upgrade flow, polish pass on readability
+  (highway + ramps moved forward to M1.5)
+
+### M4 — Feel
+- [ ] Car-follow camera, inspector panels, income graph
+- [ ] Performance pass (600+ cars), time-of-day lighting
+- [ ] Art pass (optional): first texture/icon batch via [art-pipeline.md](art-pipeline.md)
+
+---
+
+## 12. Explicitly Out of Scope (v1)
+
+- Player-placed traffic lights/roundabouts (auto only)
+- Pedestrians, bikes, buses, parking
+- Terrain editing, water, bridges/tunnels
+- Save games (session-only persistence via URL hash, maybe)
+- Multiplayer, mod support
+
+---
+
+## 13. Open Questions (to resolve during prototyping)
+
+1. Grid cell size vs. block feel — 8 m? 10 m? affects everything downstream.
+2. How visible should "locked" district roads be vs. player roads (color? texture?)
+3. Do cars despawn if their trip becomes impossible (demolished connection), and how
+   is that communicated to the player?
+4. ~~Curved roads: single circular arc per segment enough?~~ **Resolved (M1.5):** yes —
+   one circular arc per segment is enough for now (clamped to ±0.45·chord); revisit
+   spline chains if real map design ever needs sweeping bends.
+5. ~~Highway ramp junctions: special node type?~~ **Partially resolved (M1.5):** plain
+   controlled nodes with highway-priority movements work well enough; a dedicated
+   merge/weave model can wait until real congestion shows up on ramps.
+6. Rush-hour multiplier tuning — how brutal should peak load be?
+7. Roundabout: build as a special node type or as an auto-generated loop of lanes?

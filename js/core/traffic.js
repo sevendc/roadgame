@@ -1,0 +1,678 @@
+// Traffic simulation: IDM car-following on lanes, conflict-based junction control.
+// Pure JS (no three.js). See doc/plan.md §6.3 / §6.4.
+//
+// Junction control (M1): each controlled node tracks "crossing" movements
+// (inEdge → outEdge). A movement may join concurrently if it doesn't conflict
+// with any registered movement: same start arm, merge into the same exit edge,
+// or geometrically crossing connector paths. Cars also wait for exit-lane space
+// so they never block the box.
+
+import { VEHICLE_TYPES } from '../data/vehicles.js';
+import { ROAD_TYPES, laneOffset } from '../data/roads.js';
+import { samplePath, clamp, segSegIntersect, projectPointPath, pathLength } from './math2d.js';
+import { findRoute } from './pathfinding.js';
+
+const SIM = {
+  S0: 2.0,       // IDM minimum standstill gap (m)
+  T: 1.1,        // IDM desired time headway (s)
+  LOOKAHEAD: 70, // how far a car looks ahead across lanes/links (m)
+  STOP_OFF: 3.0, // stop line offset before a controlled junction node (m)
+  REQ_DIST: 26,  // distance at which a car starts slowing for a junction
+  GRANT_DIST: 12,// distance from the stop line at which a car may claim a slot
+  EXIT_CLEAR: 6, // free length needed on the exit edge beyond the landing point (m)
+};
+
+export function createFleet() {
+  return { cars: [], nextId: 1, simT: 0, tick: 0, used: [], byId: new Map() };
+}
+
+export function despawn(fleet, car) {
+  releaseCrossing(car);
+  const i = fleet.cars.indexOf(car);
+  if (i >= 0) fleet.cars.splice(i, 1);
+  fleet.byId.delete(car.id);
+}
+
+// --- junction movement bookkeeping -------------------------------------------
+
+function releaseCrossing(car) {
+  if (car.crossNode && car.crossNode.crossing) {
+    car.crossNode.crossing.delete(car.id);
+  }
+  car.crossNode = null;
+  car.movKey = null;
+}
+
+// conflict between two movements (from/to are edge ids) at one node
+function movementsConflict(graph, node, movA, movB) {
+  if (movA.from === movB.from) return true; // same start arm: serialized
+  if (movA.to === movB.to) return true;     // merging into the same exit lane
+  const keyA = movA.from + '>' + movA.to, keyB = movB.from + '>' + movB.to;
+  const pairKey = keyA < keyB ? keyA + '#' + keyB : keyB + '#' + keyA;
+  let cached = node._conf.get(pairKey);
+  if (cached === undefined) {
+    const ca = getConn(graph, movA.from, 0, movA.to, 0);
+    const cb = getConn(graph, movB.from, 0, movB.to, 0);
+    cached = (!ca || !cb) ? true : pathsIntersect(ca.pts, cb.pts);
+    node._conf.set(pairKey, cached);
+  }
+  return cached;
+}
+
+function pathsIntersect(pa, pb) {
+  for (let i = 0; i < pa.length - 1; i++) {
+    for (let j = 0; j < pb.length - 1; j++) {
+      if (segSegIntersect(pa[i], pa[i + 1], pb[j], pb[j + 1])) return true;
+    }
+  }
+  return false;
+}
+
+function canJoin(graph, node, movKey) {
+  if (node.crossing.size === 0) return true;
+  const [from, to] = movKey.split('>');
+  for (const other of node.crossing.values()) {
+    const [of, ot] = other.split('>');
+    if (movementsConflict(graph, node, { from, to }, { from: of, to: ot })) return false;
+  }
+  return true;
+}
+
+// is there room on the exit edge so the car fully clears the junction?
+function exitSpaceOk(fleet, graph, toEdgeId, carLen) {
+  const edge = graph.edges.get(toEdgeId);
+  if (!edge) return false;
+  for (const c of fleet.cars) {
+    if (c.mode === 'lane' && c.edgeId === toEdgeId) {
+      if (c.s - c.veh.length < SIM.EXIT_CLEAR) return false;
+    } else if (c.mode === 'conn' && c.nextEdgeId === toEdgeId) {
+      return false; // a car is about to land there
+    }
+  }
+  return true;
+}
+
+// --- spawning -----------------------------------------------------------------
+
+export function spawnCar(fleet, graph, typeKey, route, freeFlowTime, fromKey, toKey) {
+  const veh = VEHICLE_TYPES[typeKey];
+  const edge = graph.edges.get(route[0]);
+  if (!edge) return null;
+  const laneIdx = chooseEntryLane(fleet, edge, veh.length);
+  if (laneIdx < 0) return null; // entry blocked
+  const colors = veh.colors;
+  const car = {
+    id: fleet.nextId++,
+    type: typeKey,
+    veh,
+    color: colors[(Math.random() * colors.length) | 0],
+    route,
+    edgeIdx: 0,
+    edgeId: route[0],
+    laneIdx,
+    mode: 'lane',
+    s: 0.5,
+    v: Math.min(veh.maxSpeed, edge.speed) * 0.35,
+    spawnT: fleet.simT,
+    freeFlowTime,
+    originNode: fromKey,
+    destNode: toKey,
+    crossNode: null,
+    movFrom: null,
+    movKey: null,
+    conn: null,
+    nextEdgeId: null,
+    nextLaneIdx: 0,
+    container: null,
+    // parked-at-destination state
+    parkEdgeId: null,
+    parkNode: null,
+    parkUntil: 0,
+    parkRetries: 0,
+    // live render state
+    x: 0, z: 0, hx: 1, hz: 0,
+  };
+  const r = samplePath(edge.lanes[laneIdx].pts, edge.lanes[laneIdx].cum, 0.5);
+  car.x = r.x; car.z = r.z; car.hx = r.tx; car.hz = r.tz;
+  fleet.cars.push(car);
+  fleet.byId.set(car.id, car);
+  return car;
+}
+
+// choose the entry lane with the most room at the start (scans the live fleet,
+// because lane.cars is only fresh right after trafficStep). -1 = blocked.
+export function chooseEntryLane(fleet, edge, carLen) {
+  let best = 0, bestGap = -1;
+  for (let li = 0; li < edge.lanes.length; li++) {
+    let gap = 999;
+    for (const c of fleet.cars) {
+      if (c.mode !== 'lane' || c.edgeId !== edge.id || c.laneIdx !== li) continue;
+      if (c.s < 15) gap = Math.min(gap, c.s - c.veh.length);
+    }
+    if (gap > bestGap) { bestGap = gap; best = li; }
+  }
+  if (bestGap < carLen + 2.5) return -1; // entry blocked
+  return best;
+}
+
+// pick the lane with the shortest queue near its start
+function pickLane(fleet, edge) {
+  let best = 0, bestCount = Infinity;
+  for (let li = 0; li < edge.lanes.length; li++) {
+    const lane = edge.lanes[li];
+    // stale container (not rebuilt this tick) = no cars on it
+    let n = 0;
+    if (lane._mark === fleet.tick) {
+      for (const c of lane.cars) if (c.s < 20) n++;
+    }
+    if (n < bestCount) { bestCount = n; best = li; }
+  }
+  return best;
+}
+
+// True if another car already occupies the landing spot (body overlap).
+function landingBlocked(fleet, edgeId, laneIdx, s, carLen) {
+  for (const c of fleet.cars) {
+    if (c.mode !== 'lane' || c.edgeId !== edgeId || c.laneIdx !== laneIdx) continue;
+    if (Math.abs(c.s - s) < (c.veh.length + carLen) * 0.5) return true;
+  }
+  return false;
+}
+
+// Attempt to move a car from the end of its lane into the connector toward the
+// next route edge. Returns 'arrive' | 'blocked' | 'wait' | 'ok'.
+function tryTransition(fleet, graph, car, lane) {
+  const nextIdx = car.edgeIdx + 1;
+  if (nextIdx >= car.route.length) return 'arrive';
+  const nextEdge = graph.edges.get(car.route[nextIdx]);
+  if (!nextEdge) return 'blocked';
+  const nextLaneIdx = pickLane(fleet, nextEdge);
+  const landS = car.s - lane.length;
+  if (landingBlocked(fleet, nextEdge.id, nextLaneIdx, landS, car.veh.length)) {
+    car.s = lane.length; // hold just before the node
+    car.v = 0;
+    return 'wait';
+  }
+  // don't enter the box if the exit edge can't absorb us
+  if (!exitSpaceOk(fleet, graph, nextEdge.id, car.veh.length)) {
+    car.s = lane.length;
+    car.v = 0;
+    return 'wait';
+  }
+  const conn = getConn(graph, car.edgeId, car.laneIdx, car.route[nextIdx], nextLaneIdx);
+  if (!conn) return 'blocked';
+  car.mode = 'conn';
+  car.s = landS;
+  car.conn = conn;
+  car.nextEdgeId = car.route[nextIdx];
+  car.nextLaneIdx = nextLaneIdx;
+  return 'ok';
+}
+
+// --- connectors (short bezier links between two lane paths at a node) -------
+
+export function getConn(graph, fromEdgeId, fromLane, toEdgeId, toLane) {
+  const key = `${fromEdgeId}|${fromLane}>${toEdgeId}|${toLane}`;
+  let conn = graph.conns?.get(key);
+  if (conn) return conn;
+  const eA = graph.edges.get(fromEdgeId);
+  const eB = graph.edges.get(toEdgeId);
+  if (!eA || !eB) return null;
+  const pa = eA.lanes[fromLane].pts.at(-1);
+  const pb = eB.lanes[toLane].pts[0];
+  const endT = endTangent(eA.lanes[fromLane].pts);
+  const startT = startTangent(eB.lanes[toLane].pts);
+  const d = Math.hypot(pb.x - pa.x, pb.z - pa.z);
+  const k = clamp(d * 0.6, 1.5, 14);
+  const c1 = { x: pa.x + endT.tx * k, z: pa.z + endT.tz * k };
+  const c2 = { x: pb.x - startT.tx * k, z: pb.z - startT.tz * k };
+  const pts = [];
+  const STEPS = 8;
+  for (let i = 0; i <= STEPS; i++) {
+    const t = i / STEPS, it = 1 - t;
+    pts.push({
+      x: it * it * it * pa.x + 3 * it * it * t * c1.x + 3 * it * t * t * c2.x + t * t * t * pb.x,
+      z: it * it * it * pa.z + 3 * it * it * t * c1.z + 3 * it * t * t * c2.z + t * t * t * pb.z,
+    });
+  }
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+  }
+  conn = { pts, cum, length: cum.at(-1), cars: [], _mark: -1, speed: Math.min(eA.speed, eB.speed) };
+  if (!graph.conns) graph.conns = new Map();
+  graph.conns.set(key, conn);
+  return conn;
+}
+
+function endTangent(pts) {
+  const n = pts.length;
+  const dx = pts[n - 1].x - pts[n - 2].x, dz = pts[n - 1].z - pts[n - 2].z;
+  const l = Math.hypot(dx, dz) || 1;
+  return { tx: dx / l, tz: dz / l };
+}
+function startTangent(pts) {
+  const dx = pts[1].x - pts[0].x, dz = pts[1].z - pts[0].z;
+  const l = Math.hypot(dx, dz) || 1;
+  return { tx: dx / l, tz: dz / l };
+}
+
+// --- leader search ------------------------------------------------------------
+
+// find the leader (car ahead) across lane → connector → next lane chains
+function findLeader(fleet, car, graph) {
+  let gapBase = 0;
+  const seq = [];
+  if (car.mode === 'lane') {
+    const edge = graph.edges.get(car.edgeId);
+    const lane = edge.lanes[car.laneIdx];
+    seq.push({ obj: lane, startS: car.s });
+    gapBase = lane.length - car.s;
+    for (let i = car.edgeIdx + 1; i < car.route.length && gapBase < SIM.LOOKAHEAD; i++) {
+      const e2 = graph.edges.get(car.route[i]);
+      if (!e2) break;
+      const conn = getConn(graph, car.edgeId, car.laneIdx, car.route[i], 0);
+      if (conn) { seq.push({ obj: conn, startS: null }); gapBase += conn.length; }
+      const lane2 = e2.lanes[0];
+      seq.push({ obj: lane2, startS: null });
+      gapBase += lane2.length;
+      // note: assumes the car will enter lane 0; the real lane is chosen at
+      // transition — the error is bounded by one lane offset and is acceptable.
+    }
+  } else {
+    seq.push({ obj: car.conn, startS: car.s });
+    gapBase = car.conn.length - car.s;
+    const e2 = graph.edges.get(car.nextEdgeId);
+    if (e2) seq.push({ obj: e2.lanes[car.nextLaneIdx], startS: null });
+  }
+
+  for (const item of seq) {
+    const obj = item.obj;
+    if (!obj) break;
+    // containers not rebuilt this tick have no cars on them (stale data = empty)
+    if (obj._mark !== fleet.tick) continue;
+    const cars = obj.cars;
+    let leader = null;
+    if (item.startS != null) {
+      let bestS = Infinity;
+      for (const c of cars) if (c !== car && c.s > car.s && c.s < bestS) { bestS = c.s; leader = c; }
+    } else {
+      // entering this container: leader is the rearmost car (smallest s)
+      let bestS = Infinity;
+      for (const c of cars) if (c.s < bestS) { bestS = c.s; leader = c; }
+    }
+    if (leader) {
+      const gap = (item.startS != null)
+        ? (leader.s - leader.veh.length) - car.s               // leader in the same container
+        : gapBase + (leader.s - leader.veh.length);            // leader in a downstream container
+      return { gap: Math.max(gap, 0.1), dV: car.v - leader.v, leader };
+    }
+  }
+  return { gap: Infinity, dV: 0, leader: null };
+}
+
+// Park an arrived car beside the road near its destination anchor. Resident
+// cars rest here and are reactivated by demand.js (parkedPhase) for their next
+// trip; portal-destination trips never park — they despawn (leave the map).
+function parkCar(fleet, car, edge, lane) {
+  const def = ROAD_TYPES[edge.type];
+  const stopS = Math.max(0, lane.length - 7);
+  const r = samplePath(lane.pts, lane.cum, stopS);
+  const off = laneOffset(def, car.laneIdx) + 1.6; // onto the shoulder
+  car.mode = 'parked';
+  car.parkEdgeId = edge.id;
+  car.parkNode = edge.to;
+  car.returnDestNode = car.originNode;
+  car.parkUntil = fleet.simT + 6 + Math.random() * 8;
+  car.x = r.x + (-r.tz) * off;
+  car.z = r.z + (r.tx) * off;
+  car.hx = r.tx; car.hz = r.tz;
+  car.v = 0;
+  car.container = null;
+  releaseCrossing(car);
+}
+
+// --- congestion-aware routing ------------------------------------------------
+
+// Every 0.5 s: measure how far each edge's traffic is from free-flow speed and
+// keep an EMA per edge (0 = free, 1 = stopped). Feeds the pathfinding cost.
+export function updateCongestion(graph) {
+  for (const e of graph.edges.values()) {
+    let n = 0, vSum = 0;
+    for (const lane of e.lanes) {
+      for (const c of lane.cars) { n++; vSum += c.v; }
+    }
+    const ratio = n ? vSum / (n * e.speed) : 1;
+    const jam = 1 - Math.min(1, Math.max(0, ratio));
+    e.cong = (e.cong ?? 0) * 0.85 + jam * 0.15;
+  }
+}
+
+// deterministic edge cost (no jitter) for route comparisons
+function edgeCostSteady(graph, edge, maxSpeed) {
+  const v0 = Math.min(edge.speed, maxSpeed);
+  let c = (edge.length / v0) * (1 + (edge.cong ?? 0) * 4);
+  if (edge.type === 'dirt') c *= 2; // generic penalty for comparisons
+  return c;
+}
+
+// Every 2 s a few driving cars re-evaluate their remaining route against current
+// congestion; they switch when an alternative is clearly (>20%) cheaper.
+export function reconsiderRoutes(fleet, graph) {
+  let budget = 5;
+  for (const car of fleet.cars) {
+    if (budget <= 0) break;
+    if (car.mode !== 'lane' || !car.destNode) continue;
+    if (car.crossNode) continue;
+    const edge = graph.edges.get(car.edgeId);
+    if (!edge) continue;
+    if (car.edgeIdx + 1 >= car.route.length) continue;
+    const nextNode = edge.to;
+    let old = 0;
+    for (let i = car.edgeIdx + 1; i < car.route.length; i++) {
+      const e = graph.edges.get(car.route[i]);
+      if (!e) { old = Infinity; break; }
+      old += edgeCostSteady(graph, e, car.veh.maxSpeed);
+    }
+    const alt = findRoute(graph, car.veh, nextNode, car.destNode);
+    if (!alt) continue;
+    let altCost = 0;
+    for (const eid of alt.edges) {
+      altCost += edgeCostSteady(graph, graph.edges.get(eid), car.veh.maxSpeed);
+    }
+    if (altCost < old * 0.8) {
+      car.route = [...car.route.slice(0, car.edgeIdx + 1), ...alt.edges];
+      budget--;
+    }
+  }
+}
+
+// --- main step ---------------------------------------------------------------
+
+export function trafficStep(fleet, graph, dt, hooks = {}) {
+  fleet.simT += dt;
+  fleet.tick++;
+
+  // congestion bookkeeping + periodic re-routing
+  fleet._congT = (fleet._congT ?? 0) + dt;
+  if (fleet._congT >= 0.5) { fleet._congT = 0; updateCongestion(graph); }
+  fleet._recheckT = (fleet._recheckT ?? 0) + dt;
+  if (fleet._recheckT >= 2.0) { fleet._recheckT = 0; reconsiderRoutes(fleet, graph); }
+
+  // NOTE: parked-car reactivation lives in demand.js (parkedPhase) — residents
+  // pick their next trip from the district demand matrix there.
+
+  // Phase A: transitions & arrivals & crossing release
+  for (let i = fleet.cars.length - 1; i >= 0; i--) {
+    const car = fleet.cars[i];
+    if (car.mode === 'parked') continue;
+    const edge = graph.edges.get(car.edgeId);
+    if (!edge) { hooks.onBlocked?.(car); despawn(fleet, car); continue; }
+
+    if (car.mode === 'lane') {
+      if (!edge.lanes[car.laneIdx]) car.laneIdx = 0; // lane count changed (road upgraded)
+      const lane = edge.lanes[car.laneIdx];
+      // release the junction slot once we've passed through it (into a different edge)
+      if (car.crossNode && car.edgeId !== car.movFrom && car.s > 3) releaseCrossing(car);
+      if (car.s > lane.length) {
+        const nextIdx = car.edgeIdx + 1;
+        if (nextIdx >= car.route.length) {
+          // arrived: pay out, then either leave the map (portal trip) or park
+          // beside the road and wait for the next resident trip
+          hooks.onArrive?.(car);
+          if (car.exitTrip) { despawn(fleet, car); continue; }
+          parkCar(fleet, car, edge, lane);
+          continue;
+        }
+        const res = tryTransition(fleet, graph, car, lane);
+        if (res === 'blocked') { hooks.onBlocked?.(car); despawn(fleet, car); continue; }
+        // 'wait': hold at the lane end until the landing spot clears
+      }
+    } else {
+      if (car.s > car.conn.length) {
+        const nextEdge = graph.edges.get(car.nextEdgeId);
+        const landS = car.s - car.conn.length;
+        if (!nextEdge) { despawn(fleet, car); continue; }
+        if (!nextEdge.lanes[car.nextLaneIdx]) car.nextLaneIdx = 0;
+        if (landingBlocked(fleet, nextEdge.id, car.nextLaneIdx, landS, car.veh.length)) {
+          car.s = car.conn.length; // hold at the connector end
+          car.v = 0;
+        } else {
+          car.mode = 'lane';
+          car.edgeId = car.nextEdgeId;
+          car.edgeIdx++;
+          car.laneIdx = car.nextLaneIdx;
+          car.s = landS;
+          car.conn = null;
+        }
+      }
+    }
+  }
+
+  // Phase B: container bookkeeping (cars sorted into lane/connector lists)
+  fleet.used.length = 0;
+  for (const car of fleet.cars) {
+    if (car.mode === 'parked') continue;
+    let obj;
+    if (car.mode === 'lane') {
+      const edge = graph.edges.get(car.edgeId);
+      if (!edge) continue;
+      obj = edge.lanes[car.laneIdx];
+    } else {
+      obj = car.conn;
+    }
+    if (obj._mark !== fleet.tick) { obj.cars.length = 0; obj._mark = fleet.tick; fleet.used.push(obj); }
+    obj.cars.push(car);
+    car.container = obj;
+  }
+  for (const obj of fleet.used) {
+    if (obj.cars.length > 1) obj.cars.sort((a, b) => a.s - b.s);
+  }
+
+  // Phase C: IDM acceleration + junction slot requests + integration
+  for (const car of fleet.cars) {
+    if (car.mode === 'parked') continue;
+    const edge = car.mode === 'lane' ? graph.edges.get(car.edgeId) : null;
+    const v0 = Math.min(car.veh.maxSpeed, edge ? edge.speed : car.conn.speed);
+    let gap = Infinity, dV = 0;
+
+    const lead = findLeader(fleet, car, graph);
+    if (lead.gap < gap) { gap = lead.gap; dV = lead.dV; }
+
+    // junction slot (controlled nodes only, lane mode, not the final edge)
+    if (car.mode === 'lane' && edge && car.edgeIdx + 1 < car.route.length) {
+      const node = graph.nodes.get(edge.to);
+      if (node && node.controlled) {
+        const lane = edge.lanes[car.laneIdx];
+        // high-speed edges need a much longer look-ahead to stop in time
+        const reqDist = Math.max(SIM.REQ_DIST, v0 * 2.2);
+        const distToStop = (lane.length - SIM.STOP_OFF) - car.s;
+        // a stopped car far from the line must not hold its slot (it is leader-blocked)
+        if (car.crossNode && car.edgeId === car.movFrom && car.v < 0.3 && distToStop > 4) {
+          releaseCrossing(car);
+        }
+        if (distToStop < reqDist) {
+          if (!car.crossNode) {
+            const nextEdgeId = car.route[car.edgeIdx + 1];
+            const movKey = edge.id + '>' + nextEdgeId;
+            const readyToCross = distToStop < SIM.GRANT_DIST && (car.v > 0.5 || distToStop < 4);
+            // highway traffic never yields at ramp merges: through movements are
+            // granted immediately (ramp cars only join when no highway movement
+            // is registered, i.e. they wait for a gap)
+            const prio = edge.type === 'highway';
+            if (readyToCross && (prio || (canJoin(graph, node, movKey) && exitSpaceOk(fleet, graph, nextEdgeId, car.veh.length)))) {
+              node.crossing.set(car.id, movKey);
+              car.crossNode = node;
+              car.movKey = movKey;
+              car.movFrom = edge.id;
+            } else if (distToStop < gap) {
+              gap = Math.max(distToStop, 0.05); // virtual stopped leader at the stop line
+              dV = car.v;
+            }
+          }
+        }
+      }
+    }
+
+    // IDM
+    const a = car.veh.accel, b = car.veh.brake;
+    car._v0 = v0; // speed limit this tick (frustration detection reads it)
+    let acc;
+    if (gap === Infinity) {
+      acc = a * (1 - Math.pow(car.v / v0, 4));
+    } else {
+      const sStar = SIM.S0 + Math.max(0, car.v * SIM.T + (car.v * dV) / (2 * Math.sqrt(a * b)));
+      acc = a * (1 - Math.pow(car.v / v0, 4) - Math.pow(sStar / Math.max(gap, 0.5), 2));
+    }
+    car.v = Math.max(0, car.v + acc * dt);
+    car.s += car.v * dt;
+
+    // sample render position
+    const r = samplePath(car.container.pts, car.container.cum, Math.min(car.s, car.container.length));
+    car.x = r.x; car.z = r.z; car.hx = r.tx; car.hz = r.tz;
+  }
+
+  // Phase D: driver mood (speech-bubble state, read by render/bubbles.js).
+  // A car crawling well below its desired speed builds frustration; past a
+  // threshold it pops an angry bubble (rate-limited per car).
+  for (const car of fleet.cars) {
+    if (car.mode === 'parked') { car.stuckT = 0; continue; }
+    const v0ref = car._v0 ?? car.veh.maxSpeed;
+    const ratio = car.v / Math.max(v0ref, 1);
+    if (ratio < 0.35) car.stuckT = (car.stuckT ?? 0) + dt;
+    else car.stuckT = Math.max(0, (car.stuckT ?? 0) - dt * 2);
+    if (car.stuckT > 2.5 && fleet.simT - (car.lastBubbleT ?? -99) > 8) {
+      car.bubble = { kind: 'angry', until: fleet.simT + 2.4 };
+      car.lastBubbleT = fleet.simT;
+    }
+  }
+}
+
+// Rebuild hook: after the network changes, remap driving cars onto the new
+// segments (via net.lineage) instead of dropping them; only cars with no viable
+// position get despawned.
+export function repairFleet(fleet, graph, net) {
+  const lineage = net?.lineage ?? new Map();
+
+  // resolve one old edge id against the lineage graph (recursive, depth-capped)
+  const remapEdge = (oldEdgeId, depth = 0) => {
+    if (graph.edges.has(oldEdgeId)) return [oldEdgeId];
+    if (depth > 4) return null;
+    const [segId, dir] = oldEdgeId.split('#');
+    const pieces = lineage.get(segId);
+    if (!pieces?.length) return null;
+    const out = [];
+    for (const p of pieces) {
+      const m = remapEdge(`${p.id}#${dir}`, depth + 1);
+      if (m) out.push(...m);
+    }
+    return out.length ? out : null;
+  };
+
+  for (let i = fleet.cars.length - 1; i >= 0; i--) {
+    const car = fleet.cars[i];
+
+    if (car.mode === 'parked') {
+      // parked cars only need their spot edge to still exist
+      if (car.parkEdgeId && !graph.edges.has(car.parkEdgeId)) {
+        fleet.cars.splice(i, 1);
+        fleet.byId.delete(car.id);
+      }
+      continue;
+    }
+
+    let kept = true;
+
+    // 1. remap the current edge (with arc-length offset)
+    const segId = car.edgeId.split('#')[0];
+    const dir = car.edgeId.split('#')[1];
+    if (graph.edges.has(car.edgeId)) {
+      if (car.mode === 'conn') {
+        // connectors are rebuilt: force re-transition from the lane end
+        const edge = graph.edges.get(car.edgeId);
+        if (!edge.lanes[car.laneIdx]) car.laneIdx = 0;
+        car.mode = 'lane';
+        car.s = edge.lanes[car.laneIdx].length + 0.01;
+        car.conn = null;
+      }
+    } else {
+      const pieces = lineage.get(segId);
+      let mapped = false;
+      if (pieces && car.mode === 'lane') {
+        for (const p of pieces) {
+          if (car.s >= p.s0 - 0.5 && car.s <= p.s1 + 0.5) {
+            const eid = `${p.id}#${dir}`;
+            if (graph.edges.has(eid)) {
+              car.edgeId = eid;
+              car.s = Math.max(0.01, car.s - p.s0);
+              mapped = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!mapped) kept = false;
+    }
+
+    // 2. remap the remaining route
+    if (kept) {
+      const remapped = [];
+      for (let r = car.edgeIdx; r < car.route.length; r++) {
+        const m = remapEdge(car.route[r]);
+        if (!m) { kept = false; break; }
+        remapped.push(...m);
+      }
+      if (kept) {
+        car.route = remapped;
+        car.edgeIdx = remapped.indexOf(car.edgeId);
+        if (car.edgeIdx < 0) kept = false;
+        // trim anything beyond the destination so remapped cars don't overshoot
+        if (kept && car.destNode) {
+          for (let r = 0; r < remapped.length; r++) {
+            if (graph.edges.get(remapped[r])?.to === car.destNode) {
+              car.route = remapped.slice(0, r + 1);
+              car.edgeIdx = Math.min(car.edgeIdx, r);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 3. last resort: re-route from the nearest lane to the car's last position
+    if (!kept && car.destNode && Number.isFinite(car.x)) {
+      let best = null;
+      for (const e of graph.edges.values()) {
+        for (let li = 0; li < e.lanes.length; li++) {
+          const pr = projectPointPath(car, e.lanes[li].pts);
+          if (!best || pr.d < best.d) best = { d: pr.d, edgeId: e.id, laneIdx: li, s: pr.s, from: e.from };
+        }
+      }
+      if (best && best.d < 25) {
+        const route = findRoute(graph, car.veh, best.from, car.destNode);
+        const idx = route ? route.edges.indexOf(best.edgeId) : -1;
+        if (route && idx >= 0) {
+          car.route = route.edges.slice(idx);
+          car.edgeIdx = 0;
+          car.edgeId = best.edgeId;
+          car.laneIdx = best.laneIdx;
+          car.mode = 'lane';
+          car.s = Math.max(0.01, best.s);
+          car.conn = null;
+          car.v = Math.min(car.v || 2, 6);
+          car.freeFlowTime = route.freeFlowTime;
+          kept = true;
+        }
+      }
+    }
+
+    if (!kept) {
+      fleet.cars.splice(i, 1);
+      fleet.byId.delete(car.id);
+    } else {
+      car.crossNode = null; // nodes were rebuilt; re-request at the junction
+      car.movKey = null;
+      car.container = null;
+    }
+  }
+}

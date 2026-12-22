@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Road Planner — Traffic Simulator</title>
+  <link rel="stylesheet" href="css/ui.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="hud">
+    <div id="topbar">
+      <span class="stat">Budget <b id="st-budget">$0</b></span>
+      <span class="stat">Income <b id="st-income">+$0/min</b></span>
+      <span class="stat">Trips <b id="st-trips">0</b></span>
+      <span class="stat">Avg trip <b id="st-avg">—</b></span>
+      <span class="stat">Cars <b id="st-cars">0</b></span>
+      <span class="stat">Waiting <b id="st-wait">0</b></span>
+    </div>
+
+    <div id="toolbar">
+      <button data-tool="select" class="active" title="Inspect, pan with left-drag disabled">✋ Select</button>
+      <button data-tool="dirt" title="$2/m — cheap & slow">Dirt road</button>
+      <button data-tool="street" title="$8/m — standard street">City street</button>
+      <button data-tool="avenue" title="$20/m — 2+2 lanes">Avenue</button>
+      <button data-tool="highway" title="$50/m — 2+2 fast lanes">Highway</button>
+      <button data-tool="bulldoze" title="Demolish (30% refund)">⛔ Bulldoze</button>
+    </div>
+
+    <div id="hint">1) Pick a road type  2) Left-drag to build · Wheel while dragging: bend into a curve · Right-drag: rotate · Middle-drag: pan</div>
+
+    <div id="toast"></div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,282 @@
+// Trip demand. M1.5 rev.2 model (see doc/plan.md):
+//   - The highway portals are the ONLY source of new cars. Portal demand
+//     entries (from: 'Highway …') spawn traffic that drives in from off-map;
+//     when the target district isn't connected yet the demand waits (visible
+//     waiting car + speech bubble at the portal).
+//   - District residents are PERSISTENT: they never despawn while in a
+//     district. Parked cars wake up after a rest and pick their next trip from
+//     the demand entries that originate in the district they are currently in
+//     (weighted by rate). A trip TO a portal despawns the car on arrival —
+//     leaving town is the only way cars disappear.
+// Pure JS. See doc/plan.md §4.2.
+
+import { pickVehicleType, VEHICLE_TYPES } from '../data/vehicles.js';
+import { ROAD_TYPES, laneOffset } from '../data/roads.js';
+import { samplePath } from './math2d.js';
+import { findRoute } from './pathfinding.js';
+import { spawnCar, despawn, chooseEntryLane } from './traffic.js';
+
+const MAX_CARS = 350;      // hard cap for perf
+const MAX_WAITING = 60;    // cap on queued retry trips
+const MAX_WAIT_CARS = 40;  // cap on visible waiting cars
+
+export function createDemand(map) {
+  const portalNames = new Set((map.extraAnchors ?? []).map((e) => e.name));
+  return {
+    routes: (map.demand ?? []).map((d) => ({
+      from: d.from, to: d.to, rate: d.rate, types: { ...d.types },
+      t: Math.random() * (1 / d.rate), // stagger first spawns
+    })),
+    portals: portalNames,
+    districtNames: (map.districts ?? []).map((d) => d.name),
+    waiting: [],   // portal demand that couldn't route yet (retry + visible car)
+    waitingCars: [], // visual projection of the waiting queue (for renderers)
+    retryT: 1.0,
+    unserved: 0,   // lifetime count of dropped demand (no route)
+    waitingCount: 0,
+  };
+}
+
+// Seed the districts with persistent residents at boot: mostly parked cars
+// along the internal streets (they wake up over time) plus a couple already
+// driving their ambient loop, so districts are alive from the first frame.
+export function seedResidents(dem, net, graph, fleet, perDistrict = 12) {
+  for (const name of dem.districtNames) {
+    const anchorKeys = net.anchors.get(name);
+    if (!anchorKeys?.length) continue;
+    // vehicle mix: prefer the district's ambient entry if it has one
+    const ambient = dem.routes.find((r) => r.from === name && r.to === name);
+    const types = ambient?.types ?? { cityCar: 0.7, wagon: 0.3 };
+    for (let i = 0; i < perDistrict; i++) {
+      if (fleet.cars.length >= MAX_CARS) return;
+      if (i < 2) {
+        // driving residents: ambient trip from one anchor to another
+        const a = anchorKeys[(Math.random() * anchorKeys.length) | 0];
+        let b = anchorKeys[(Math.random() * anchorKeys.length) | 0];
+        if (b === a) b = anchorKeys[(anchorKeys.indexOf(a) + 1) % anchorKeys.length];
+        const typeKey = pickVehicleType(types);
+        const route = findRoute(graph, VEHICLE_TYPES[typeKey], a, b);
+        if (!route) continue;
+        const car = spawnCar(fleet, graph, typeKey, route.edges, route.freeFlowTime, a, b);
+        if (car) { car.destDistrict = name; car.exitTrip = false; }
+      } else {
+        // parked residents along the district streets, waking up staggered
+        const typeKey = pickVehicleType(types);
+        const spot = parkSpot(graph, anchorKeys, i, typeKey, true);
+        if (!spot) continue;
+        fleet.cars.push({
+          id: fleet.nextId++,
+          type: typeKey,
+          veh: VEHICLE_TYPES[typeKey],
+          color: spot.color,
+          route: [], edgeIdx: 0, edgeId: spot.edgeId, laneIdx: 0,
+          mode: 'parked',
+          s: 0, v: 0,
+          spawnT: fleet.simT, freeFlowTime: 0,
+          originNode: spot.parkNode, destNode: spot.parkNode,
+          crossNode: null, movFrom: null, movKey: null,
+          conn: null, nextEdgeId: null, nextLaneIdx: 0, container: null,
+          parkEdgeId: spot.edgeId, parkNode: spot.parkNode,
+          parkUntil: fleet.simT + 4 + Math.random() * 26, // staggered wake-up
+          parkRetries: 0,
+          destDistrict: name, exitTrip: false,
+          x: spot.x, z: spot.z, hx: Math.sin(spot.angle), hz: Math.cos(spot.angle),
+        });
+        fleet.byId.set(fleet.cars.at(-1).id, fleet.cars.at(-1));
+      }
+    }
+  }
+}
+
+export function demandTick(dem, net, graph, fleet, dt) {
+  // portal spawns: the only source of NEW cars
+  for (const r of dem.routes) {
+    if (!dem.portals.has(r.from)) continue;
+    r.t -= dt;
+    while (r.t <= 0) {
+      r.t += 1 / r.rate;
+      trySpawn(dem, net, graph, fleet, r.from, r.to, r.types);
+    }
+  }
+  // residents wake up and pick their next trip
+  parkedPhase(dem, net, graph, fleet);
+  // retry queued portal trips (blocked spawn or no route yet)
+  dem.retryT -= dt;
+  if (dem.retryT <= 0) {
+    dem.retryT = 1.0;
+    for (let i = dem.waiting.length - 1; i >= 0; i--) {
+      const w = dem.waiting[i];
+      w.tries++;
+      if (w.tries > 20) { dem.waiting.splice(i, 1); dem.unserved++; continue; }
+      if (trySpawn(dem, net, graph, fleet, w.from, w.to, w.types, w.typeKey)) {
+        dem.waiting.splice(i, 1);
+      } else {
+        // refresh the parking spot (roads may have been rebuilt under it)
+        w.vis = parkSpot(graph, net.anchors.get(w.from) ?? [], i, w.typeKey);
+      }
+    }
+  }
+  dem.waitingCount = dem.waiting.length;
+  // visual projection: the oldest entries get a visible parked car
+  dem.waitingCars = dem.waiting
+    .filter((w) => w.vis)
+    .slice(0, MAX_WAIT_CARS)
+    .map((w) => ({ type: w.typeKey, color: w.vis.color, x: w.vis.x, z: w.vis.z, angle: w.vis.angle, to: w.to }));
+}
+
+// Parked residents: after their rest, pick the next trip from the demand
+// entries originating in the district the car is currently in (weighted by
+// rate). Unroutable choices are re-rolled after a short wait, so residents
+// keep doing ambient loops while their district is cut off. A chosen trip to a
+// portal marks the car as leaving (despawned on arrival by traffic.js).
+function parkedPhase(dem, net, graph, fleet) {
+  for (const car of fleet.cars) {
+    if (car.mode !== 'parked' || fleet.simT < car.parkUntil) continue;
+    const options = dem.routes.filter((r) => r.from === car.destDistrict);
+    let placed = false;
+    for (let attempt = 0; attempt < 4 && options.length; attempt++) {
+      const r = weightedPick(options);
+      const toKeys = net.anchors.get(r.to);
+      if (!toKeys?.length) continue;
+      const toKey = toKeys[(Math.random() * toKeys.length) | 0];
+      const route = findRoute(graph, car.veh, car.parkNode, toKey);
+      if (!route) continue;
+      const edge = graph.edges.get(route.edges[0]);
+      const laneIdx = chooseEntryLane(fleet, edge, car.veh.length);
+      if (laneIdx < 0) { car.parkUntil = fleet.simT + 1; placed = true; break; } // entry busy
+      car.mode = 'lane';
+      car.route = route.edges;
+      car.edgeIdx = 0;
+      car.edgeId = route.edges[0];
+      car.laneIdx = laneIdx;
+      car.s = 0.5;
+      car.v = Math.min(car.veh.maxSpeed, edge.speed) * 0.35;
+      car.spawnT = fleet.simT;
+      car.freeFlowTime = route.freeFlowTime;
+      car.originNode = car.parkNode;
+      car.destNode = toKey;
+      car.destDistrict = r.to;
+      car.exitTrip = dem.portals.has(r.to);
+      car.parkEdgeId = null;
+      car.parkRetries = 0;
+      const rr = samplePath(edge.lanes[laneIdx].pts, edge.lanes[laneIdx].cum, 0.5);
+      car.x = rr.x; car.z = rr.z; car.hx = rr.tx; car.hz = rr.tz;
+      placed = true;
+      break;
+    }
+    if (!placed) {
+      // no matching demand entries: fall back to driving home (keeps standalone
+      // trafficStep behavior sane); otherwise re-roll after a short wait
+      if (!options.length && car.returnDestNode && car.parkNode) {
+        const route = findRoute(graph, car.veh, car.parkNode, car.returnDestNode);
+        if (route) {
+          const edge = graph.edges.get(route.edges[0]);
+          const laneIdx = chooseEntryLane(fleet, edge, car.veh.length);
+          if (laneIdx >= 0) {
+            car.mode = 'lane';
+            car.route = route.edges;
+            car.edgeIdx = 0;
+            car.edgeId = route.edges[0];
+            car.laneIdx = laneIdx;
+            car.s = 0.5;
+            car.v = Math.min(car.veh.maxSpeed, edge.speed) * 0.35;
+            car.spawnT = fleet.simT;
+            car.freeFlowTime = route.freeFlowTime;
+            car.originNode = car.parkNode;
+            car.destNode = car.returnDestNode;
+            car.destDistrict = null; // unknown district → fall through next time
+            car.exitTrip = false;
+            car.parkEdgeId = null;
+            car.parkRetries = 0;
+            const rr = samplePath(edge.lanes[laneIdx].pts, edge.lanes[laneIdx].cum, 0.5);
+            car.x = rr.x; car.z = rr.z; car.hx = rr.tx; car.hz = rr.tz;
+            placed = true;
+          }
+        }
+      }
+      if (!placed) car.parkUntil = fleet.simT + 2; // re-roll soon
+    }
+  }
+}
+
+function weightedPick(options) {
+  let total = 0;
+  for (const r of options) total += r.rate;
+  let x = Math.random() * total;
+  for (const r of options) {
+    x -= r.rate;
+    if (x <= 0) return r;
+  }
+  return options[0];
+}
+
+// returns true if the trip was placed (spawned or queued for retry)
+function trySpawn(dem, net, graph, fleet, fromName, toName, types, forceType = null) {
+  if (fleet.cars.length >= MAX_CARS) return true; // drop silently at cap
+  const fromKeys = net.anchors.get(fromName);
+  const toKeys = net.anchors.get(toName);
+  if (!fromKeys?.length || !toKeys?.length) return true;
+
+  const fromKey = fromKeys[(Math.random() * fromKeys.length) | 0];
+  const toKey = toKeys[(Math.random() * toKeys.length) | 0];
+  const typeKey = forceType ?? pickVehicleType(types);
+  const veh = VEHICLE_TYPES[typeKey];
+
+  const route = findRoute(graph, veh, fromKey, toKey);
+  if (!route) {
+    // no connection yet — queue as waiting demand with a visible parked car
+    if (dem.waiting.length < MAX_WAITING) {
+      const slot = dem.waiting.length;
+      dem.waiting.push({
+        from: fromName, to: toName, types, typeKey, tries: 0,
+        vis: parkSpot(graph, fromKeys, slot, typeKey),
+      });
+    } else {
+      dem.unserved++;
+    }
+    return true;
+  }
+  const car = spawnCar(fleet, graph, typeKey, route.edges, route.freeFlowTime, fromKey, toKey);
+  if (car) {
+    car.destDistrict = toName;
+    car.exitTrip = dem.portals.has(toName);
+  } else {
+    // entry blocked at the portal — retry shortly
+    if (dem.waiting.length < MAX_WAITING) {
+      const slot = dem.waiting.length;
+      dem.waiting.push({
+        from: fromName, to: toName, types, typeKey, tries: 0,
+        vis: parkSpot(graph, fromKeys, slot, typeKey),
+      });
+    }
+  }
+  return true;
+}
+
+// Park position beside the road just before one of the location's anchors.
+// Returns { x, z, angle, color, edgeId, parkNode } or null when there is no
+// road at the anchors. Used for waiting cars AND for parked seeded residents
+// (resident=true spreads cars further along the street).
+function parkSpot(graph, anchorKeys, slot, typeKey, resident = false) {
+  const veh = VEHICLE_TYPES[typeKey];
+  const color = veh.colors[slot % veh.colors.length];
+  if (!anchorKeys?.length) return null;
+  const key = anchorKeys[slot % anchorKeys.length];
+  const node = graph.nodes.get(key);
+  if (!node || !node.out.length) return null;
+  const edge = graph.edges.get(node.out[slot % node.out.length]);
+  const lane = edge?.lanes[0];
+  if (!lane) return null;
+  const s = resident ? 6 + ((slot * 7) % Math.max(8, lane.length - 14)) : 5 + (slot % 6) * 8;
+  if (s > lane.length - 4) return null;
+  const r = samplePath(lane.pts, lane.cum, s);
+  const off = laneOffset(ROAD_TYPES[edge.type], 0) + 1.6; // onto the shoulder
+  return {
+    x: r.x + (-r.tz) * off,
+    z: r.z + (r.tx) * off,
+    angle: Math.atan2(r.tx, r.tz),
+    color,
+    edgeId: edge.id,
+    parkNode: edge.from,
+  };
+}

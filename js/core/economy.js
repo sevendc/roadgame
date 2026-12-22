@@ -1,0 +1,58 @@
+// Economy: budget, trip payouts, rolling income stats. Pure JS. See doc/plan.md §7.
+
+export function createEconomy(budget) {
+  return {
+    budget,
+    spent: 0,
+    earned: 0,
+    trips: 0,
+    tripTimeSum: 0,
+    events: [],       // { t, amt } for income/min (sim time)
+    simT: 0,
+  };
+}
+
+export function tickEconomy(econ, dt) {
+  econ.simT += dt;
+}
+
+export function charge(econ, amount) {
+  if (amount > econ.budget) return false;
+  econ.budget -= amount;
+  econ.spent += amount;
+  return true;
+}
+
+export function refund(econ, amount) {
+  econ.budget += amount;
+  econ.spent -= amount;
+}
+
+// Payout on trip completion: base fare × speed bonus.
+// Bonus is 0.75×…1.25× of fare depending on actual vs free-flow trip time.
+export function onTrip(econ, car, simT) {
+  const actual = simT - car.spawnT;
+  const ratio = car.freeFlowTime > 0 ? car.freeFlowTime / Math.max(actual, 0.1) : 0.5;
+  const mult = 0.75 + 0.5 * clamp01(ratio);
+  const amt = Math.round(car.veh.fare * mult);
+  econ.budget += amt;
+  econ.earned += amt;
+  econ.trips++;
+  econ.tripTimeSum += actual;
+  econ.events.push({ t: simT, amt });
+  // prune events older than 120 sim-seconds
+  while (econ.events.length && econ.events[0].t < simT - 120) econ.events.shift();
+  return amt;
+}
+
+export function incomePerMin(econ) {
+  let sum = 0;
+  for (const e of econ.events) sum += e.amt;
+  return Math.round(sum * 0.5); // 120 s window → per minute
+}
+
+export function avgTripTime(econ) {
+  return econ.trips > 0 ? econ.tripTimeSum / econ.trips : 0;
+}
+
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }

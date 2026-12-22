@@ -1,0 +1,162 @@
+{
+  "$comment": "Asset registry. Source of truth for generated art. See doc/art-pipeline.md. Fields: id (kebab, type prefix), prompt/negative (never contain the words 'tile'/'seamless' — tiling is structural, via wrapped offset + seam inpaint), model, workflow, seed, params, upscale, raw, processed, status draft|candidate|final|rejected, history (prior prompt versions).",
+  "assets": [
+    {
+      "id": "tex-asphalt-worn",
+      "type": "texture",
+      "tiling": true,
+      "prompt": "macro close-up photograph of dark asphalt surface texture filling entire frame, fine gravel aggregate grains, small worn cracks, subtle tar patches, no horizon, no sky, even diffuse overcast lighting, flat orthographic view",
+      "negative": "horizon, sky, trees, bushes, grass, landscape, road markings, cars, people, text, watermark, blurry",
+      "model": "v1-5-pruned-emaonly-fp16.safetensors",
+      "workflow": "workflows/txt2img-tile-sd15.json",
+      "seed": 20261221,
+      "params": {
+        "width": 512,
+        "height": 512,
+        "steps": 20,
+        "cfg": 7,
+        "sampler": "euler_ancestral",
+        "scheduler": "normal"
+      },
+      "upscale": {
+        "model": "4x_NMKD-Superscale-SP_178000_G.pth",
+        "out_size": 1024
+      },
+      "raw": "raw\\tex-asphalt-worn.png",
+      "processed": "textures/asphalt_worn_1024.png",
+      "status": "candidate",
+      "date": "2026-12-21",
+      "notes": "workflow v3 (crop+stitch offset, SetLatentNoiseMask inpaint): tile-check 2x2 verified seamless; prompt v3: 'macro close-up, filling entire frame, no horizon' — scene-style prompts regress to landscape photos",
+      "history": [
+        {
+          "prompt": "worn asphalt road surface, fine aggregate gravel, small cracks, tar repair patches, top-down orthographic view, flat overcast diffuse lighting, photorealistic, high detail",
+          "date": "2026-12-21",
+          "reason": "v1 prompt painted dried-mud cracks; workflow v1 had grey-gutter bug (mtb Image Tile Offset makes a 2x2 mosaic, not a wrapped offset)"
+        },
+        {
+          "prompt": "photorealistic asphalt pavement surface, fine grey gravel aggregate, small worn cracks, subtle tar patches, top-down view, overcast diffuse lighting, video game material",
+          "date": "2026-12-21",
+          "reason": "v2 prompt read as a scene description: model drew an empty road with hedge horizon instead of a macro texture"
+        },
+        {
+          "raw": "raw/tex-asphalt-worn.png",
+          "date": "2026-12-21"
+        }
+      ]
+    },
+    {
+      "id": "tex-dirt-cracked",
+      "type": "texture",
+      "tiling": true,
+      "prompt": "macro close-up photograph of dry brown dirt surface texture filling entire frame, fine soil with small pebbles, faint worn tire tracks, no horizon, no sky, even diffuse overcast lighting, flat orthographic view",
+      "negative": "horizon, sky, trees, bushes, grass, plants, dried mud cracks, text, watermark, cars, people, strong shadows, blurry",
+      "model": "v1-5-pruned-emaonly-fp16.safetensors",
+      "workflow": "workflows/txt2img-tile-sd15.json",
+      "seed": 20261222,
+      "params": {
+        "width": 512,
+        "height": 512,
+        "steps": 20,
+        "cfg": 7,
+        "sampler": "euler_ancestral",
+        "scheduler": "normal"
+      },
+      "upscale": {
+        "model": "4x_NMKD-Superscale-SP_178000_G.pth",
+        "out_size": 1024
+      },
+      "raw": "raw\\tex-dirt-cracked.png",
+      "processed": "textures/dirt_cracked_1024.png",
+      "status": "candidate",
+      "date": "2026-12-21",
+      "notes": "workflow v3 (crop+stitch offset, SetLatentNoiseMask inpaint): tile-check 2x2 verified seamless; prompt v2: macro-style (v1 scene-style, failed like asphalt v2)",
+      "history": [
+        {
+          "prompt": "dry hard-packed dirt road surface, fine brown earth with small pebbles, faint tire tracks, top-down view, overcast diffuse lighting, video game material",
+          "date": "2026-12-21",
+          "reason": "v1 prompt read as a scene description (empty road + horizon), replaced with macro texture phrasing"
+        },
+        {
+          "raw": "raw/tex-dirt-cracked.png",
+          "date": "2026-12-21"
+        }
+      ]
+    },
+    {
+      "id": "tex-concrete-boulevard",
+      "type": "texture",
+      "tiling": true,
+      "prompt": "macro close-up photograph of weathered grey concrete slab surface texture filling entire frame, saw-cut expansion joints, subtle stains, no horizon, no sky, even diffuse overcast lighting, flat orthographic view",
+      "negative": "horizon, sky, trees, bushes, grass, landscape, road markings, cars, people, text, watermark, blurry",
+      "model": "v1-5-pruned-emaonly-fp16.safetensors",
+      "workflow": "workflows/txt2img-tile-sd15.json",
+      "seed": 20261223,
+      "params": {
+        "width": 512,
+        "height": 512,
+        "steps": 20,
+        "cfg": 7,
+        "sampler": "euler_ancestral",
+        "scheduler": "normal"
+      },
+      "upscale": {
+        "model": "4x_NMKD-Superscale-SP_178000_G.pth",
+        "out_size": 1024
+      },
+      "raw": "raw\\tex-concrete-boulevard.png",
+      "processed": "textures/concrete_boulevard_1024.png",
+      "status": "candidate",
+      "date": "2026-12-21",
+      "notes": "workflow v3 (crop+stitch offset, SetLatentNoiseMask inpaint): tile-check 2x2 verified seamless; prompt v2: macro-style (v1 scene-style, failed like asphalt v2)",
+      "history": [
+        {
+          "prompt": "old concrete pavement slab surface, saw-cut expansion joints, weathered grey concrete with subtle stains, top-down orthographic view, flat overcast diffuse lighting, photorealistic, high detail",
+          "date": "2026-12-21",
+          "reason": "v1 prompt risked scene-style regression like asphalt v2; normalized to macro texture phrasing"
+        },
+        {
+          "raw": "raw/tex-concrete-boulevard.png",
+          "date": "2026-12-21"
+        }
+      ]
+    },
+    {
+      "id": "tex-ground-grass",
+      "type": "texture",
+      "tiling": true,
+      "prompt": "macro close-up photograph of short dry mown grass texture filling entire frame, seen from directly above, sparse brown patches, no horizon, no sky, even diffuse overcast lighting, flat orthographic view",
+      "negative": "horizon, sky, trees, bushes, flowers, landscape, people, animals, text, watermark, strong shadows, blurry",
+      "model": "v1-5-pruned-emaonly-fp16.safetensors",
+      "workflow": "workflows/txt2img-tile-sd15.json",
+      "seed": 20261224,
+      "params": {
+        "width": 512,
+        "height": 512,
+        "steps": 20,
+        "cfg": 7,
+        "sampler": "euler_ancestral",
+        "scheduler": "normal"
+      },
+      "upscale": {
+        "model": "4x_NMKD-Superscale-SP_178000_G.pth",
+        "out_size": 1024
+      },
+      "raw": "raw\\tex-ground-grass.png",
+      "processed": "textures/ground_grass_1024.png",
+      "status": "candidate",
+      "date": "2026-12-21",
+      "notes": "workflow v3 (crop+stitch offset, SetLatentNoiseMask inpaint): tile-check 2x2 verified seamless; prompt v2: macro-style (v1 scene-style, failed like asphalt v2)",
+      "history": [
+        {
+          "prompt": "short dry grass lawn seen from directly above, even mown grass, sparse brown patches, top-down orthographic view, flat overcast diffuse lighting, photorealistic, high detail",
+          "date": "2026-12-21",
+          "reason": "v1 prompt risked scene-style regression like asphalt v2; normalized to macro texture phrasing"
+        },
+        {
+          "raw": "raw/tex-ground-grass.png",
+          "date": "2026-12-21"
+        }
+      ]
+    }
+  ]
+}

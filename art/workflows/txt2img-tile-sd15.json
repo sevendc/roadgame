@@ -1,0 +1,35 @@
+{
+  "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": "{{MODEL}}" } },
+  "3": { "class_type": "CLIPTextEncode", "inputs": { "text": "{{PROMPT}}", "clip": ["1", 1] } },
+  "4": { "class_type": "CLIPTextEncode", "inputs": { "text": "{{NEG}}", "clip": ["1", 1] } },
+  "5": { "class_type": "EmptyLatentImage", "inputs": { "width": "{{W}}", "height": "{{H}}", "batch_size": 1 } },
+  "6": { "class_type": "KSampler", "inputs": { "seed": "{{SEED}}", "steps": "{{STEPS}}", "cfg": "{{CFG}}", "sampler_name": "{{SAMPLER}}", "scheduler": "{{SCHEDULER}}", "denoise": 1.0, "model": ["1", 0], "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["5", 0] } },
+  "7": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["1", 2] } },
+  "9": { "class_type": "SaveImage", "inputs": { "images": ["7", 0], "filename_prefix": "art/phase1/{{ID}}" } },
+
+  "40": { "class_type": "ImageCrop", "inputs": { "image": ["7", 0], "width": "{{HW}}", "height": "{{H}}", "x": "{{HW}}", "y": 0 } },
+  "41": { "class_type": "ImageCrop", "inputs": { "image": ["7", 0], "width": "{{HW}}", "height": "{{H}}", "x": 0, "y": 0 } },
+  "42": { "class_type": "ImageStitch", "inputs": { "image1": ["40", 0], "image2": ["41", 0], "direction": "right", "match_image_size": true, "spacing_width": 0, "spacing_color": "white" } },
+  "43": { "class_type": "ImageCrop", "inputs": { "image": ["42", 0], "width": "{{W}}", "height": "{{HW}}", "x": 0, "y": "{{HW}}" } },
+  "44": { "class_type": "ImageCrop", "inputs": { "image": ["42", 0], "width": "{{W}}", "height": "{{HW}}", "x": 0, "y": 0 } },
+  "45": { "class_type": "ImageStitch", "inputs": { "image1": ["43", 0], "image2": ["44", 0], "direction": "down", "match_image_size": true, "spacing_width": 0, "spacing_color": "white" } },
+
+  "20": { "class_type": "SolidMask", "inputs": { "value": 0.0, "width": "{{W}}", "height": "{{H}}" } },
+  "21": { "class_type": "SolidMask", "inputs": { "value": 1.0, "width": "{{MW}}", "height": "{{H}}" } },
+  "22": { "class_type": "SolidMask", "inputs": { "value": 1.0, "width": "{{W}}", "height": "{{MW}}" } },
+  "23": { "class_type": "MaskComposite", "inputs": { "destination": ["20", 0], "source": ["21", 0], "x": "{{MX}}", "y": 0, "operation": "add" } },
+  "24": { "class_type": "MaskComposite", "inputs": { "destination": ["23", 0], "source": ["22", 0], "x": 0, "y": "{{MX}}", "operation": "add" } },
+  "25": { "class_type": "GrowMaskWithBlur", "inputs": { "mask": ["24", 0], "expand": 8, "incremental_expandrate": 0, "tapered_corners": true, "flip_input": false, "blur_radius": 16, "lerp_alpha": 1, "decay_factor": 1 } },
+
+  "26": { "class_type": "VAEEncode", "inputs": { "pixels": ["45", 0], "vae": ["1", 2] } },
+  "61": { "class_type": "SetLatentNoiseMask", "inputs": { "samples": ["26", 0], "mask": ["25", 0] } },
+  "27": { "class_type": "KSampler", "inputs": { "seed": "{{SEED2}}", "steps": "{{STEPS}}", "cfg": "{{CFG}}", "sampler_name": "{{SAMPLER}}", "scheduler": "{{SCHEDULER}}", "denoise": 0.7, "model": ["1", 0], "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["61", 0] } },
+  "28": { "class_type": "VAEDecode", "inputs": { "samples": ["27", 0], "vae": ["1", 2] } },
+
+  "29": { "class_type": "UpscaleModelLoader", "inputs": { "model_name": "{{UPSCALE_MODEL}}" } },
+  "30": { "class_type": "ImageUpscaleWithModel", "inputs": { "upscale_model": ["29", 0], "image": ["28", 0] } },
+  "31": { "class_type": "ImageScale", "inputs": { "image": ["30", 0], "upscale_method": "lanczos", "width": "{{OUT}}", "height": "{{OUT}}", "crop": "disabled" } },
+  "32": { "class_type": "SaveImage", "inputs": { "images": ["31", 0], "filename_prefix": "art/{{ID}}" } },
+  "33": { "class_type": "Image Repeat Tile To Size", "inputs": { "image": ["31", 0], "width": "{{OUT2}}", "height": "{{OUT2}}", "crop": true } },
+  "34": { "class_type": "SaveImage", "inputs": { "images": ["33", 0], "filename_prefix": "art/tilecheck/{{ID}}" } }
+}

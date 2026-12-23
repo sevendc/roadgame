@@ -3,11 +3,12 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + art pass v1 done** · Last updated: 2026-12-22
+Status: **M1 + M1.5 + M1.6 (drawing/rendering pass) done** · Last updated: 2026-12-23
 
 > Next up: **Growing Districts** (planned) — districts start as one-block seeds and
 > grow with delivered traffic; landlocked districts bud new ones. Design + milestones
 > in [growth.md](growth.md). Its G1 demand refactor is a prerequisite for M2.
+> Cross-game research on road systems: [research-road-systems.md](research-road-systems.md).
 
 ## Implementation status
 
@@ -71,6 +72,93 @@ All four M1.5 issues shipped:
    district's demand matrix in `demand.js` `parkedPhase` (the old Phase-0
    return-home logic in `traffic.js` became the no-demand fallback), and only
    portal-destination trips despawn (cars leave the map through the highway).
+
+**Z-fighting fix (2026-12-22, rev. 3 — final approach):** once everything sat exactly
+
+### M1.6 — road drawing + road dressing (done 2026-12-23)
+
+Motivated by the cross-game survey in [research-road-systems.md](research-road-systems.md)
+(OpenTTD, Simutrans, OpenLoco, SimCity, CS1/CS2, Citybound, Mini Motorways, SUMO,
+traffic-simulation.de). The polyline/lane model itself is in the same family as
+SC4 paths / Citybound lane bundles — the gaps were build UX and road dressing.
+
+**1. Chain drawing (`buildtools.js`)** — OpenLoco/Simutrans hybrid placement:
+- Left-**drag** still draws a single segment (classic flow, unchanged).
+- Left-**click** anchors a chain point (green disc marker); each further click
+  commits a segment from the previous anchor and re-anchors there, so a whole
+  multi-segment road is one gesture. **Esc** or clicking the anchor ends the
+  chain; **Backspace** undoes the last chained segment (full refund, re-anchors
+  at its start). A successful drag commit also re-anchors the chain at its end,
+  so drag → click → click continues the same road.
+- Wheel-bend works while dragging AND while a chain is active (zoom stays
+  suspended for the duration in both).
+- **Right-click cancels building** (2026-12-23): a right-CLICK (distinguished
+  from right-drag pan by an 8 px threshold) aborts the active drag, the pending
+  click, and any chain. Esc keeps working for the chain. Also restored proper
+  mouse-button filtering in `onDown`/`onUp` (the chain rewrite had dropped the
+  button check, which would have made right-drag panning commit roads).
+- Drag-vs-click is split by an 8 px screen-space threshold on pointermove —
+  OpenLoco's "tool-down vs tool-drag" pattern.
+- Tests: chain start/advance/undo/Esc/fresh-anchor + drag coexistence in
+  `test/buildtool.test.mjs`; verified with real mouse events in `test/shot-roads.mjs`.
+
+**2. Road dressing (`citymesh.js`)** — geometry-built markings, no textures:
+- Streets: dashed white center line + solid white edge lines.
+- Avenues: pale-concrete median strip + dashed lane dividers per direction +
+  edge lines. Highways: grass median (2 m) + longer dashes + edge lines.
+- Dirt roads carry no paint.
+- Follows the z-fighting doctrine: markings ride a **constant +0.08 m lift**
+  above the ribbon plane (same separation as the locked/player groups), use the
+  same junction trims as the ribbon (junction squares stay bare), and are
+  UNTEXTURED solid colors — any residual coplanar overlap renders identical
+  fragments, so it cannot flicker.
+- One merged BufferGeometry per segment for all white paint (+1 mesh for the
+  median); marking materials are module-level and excluded from disposal.
+- First attempt had mirrored winding → faces pointed down → front-face culled
+  (paint invisible from above). Column order must match `ribbonGeometry`
+  (even index = +normal side); caught via headless scene probe + screenshots
+  (`test/debug-paint.mjs`, `test/shot-roads.mjs`).
+- Tests: `test/markings.test.mjs` (wired into `npm test`) — paint presence per
+  type, median placement, ride-the-ribbon-plane height, in-road-width extents,
+  curve-following, dirt exclusion.
+
+**3. Connected junctions (2026-12-23) — two gap causes found and fixed:**- **Terrain bulge occlusion.** Downward raycasts proved the terrain mesh's
+  bilinear surface can poke *above* the road ribbon (up to ~0.17 m where the
+  ribbon sampled the crest as max-of-3 points): at grazing camera angles the
+  terrain occluded the road near junction seams, reading as grass gaps even
+  though the ribbon boxes touched. Fix: `roadSurfaceY` now samples the ground
+  densely across the road rectangle (7 lateral × 3 along) — ribbons, skirts,
+  paint, and cars all ride the same dense crest.
+- **Trim wedge gaps.** An arm's end is cut perpendicular to its own tangent,
+  but the through road's edge line runs along the through road's direction —
+  except at perpendicular+equal-width junctions the cut leaves triangular
+  grass wedges (clearly visible at 45° contacts). Fix: **junction pads** —
+  at every node where an arm is trimmed, a flat fan polygon (node → arm
+  cross-section corners at their cut positions) covers the junction area at
+  the max piece lift, with the widest piece's material (world-affine UVs +
+  DoubleSide, same doctrine as ribbons; lane graph untouched). Verified with
+  raycast probes (`test/debug-bulge.mjs`, `test/debug-gaps.mjs`) and junction
+  screenshots (`test/shot-junctions.mjs`).
+
+**4. Ribbon-spacing rule (2026-12-23) — no roads on top of / alongside each other:**
+The old overlap check was a point-sampling heuristic (70 % of points within
+2.5 m of a road) that let parallel ribbons overlap. New rule in
+`roadgraph.js` (`validateRibbonSpacing`): sample the candidate every 2 m and
+reject any contiguous span where the two ribbons would overlap
+(centerline distance < (w₁+w₂)/2 − 0.4) unless the span is a legitimate
+JUNCTION CONTACT:
+- a **proper crossing** (commit splits both into a junction), span ≤ 1.5×(w₁+w₂)
+- an **endpoint touch** (T junction; collinear touch = continuation → absorb), same cap
+On the 45° lattice every real junction contact is ≤ ~(w₁+w₂)/sin 45°, so the
+cap rejects hugging-parallel draws and shallow curve grazes while keeping all
+perpendicular/45° crossings and T-arms buildable. Tests: parallel avenue
+rejected + toast, 90° crossing still splits and commits (`test/buildtool.test.mjs`).
+
+Not stolen from the survey (deliberate): tile-only roads (loses freeform arcs),
+never-recompute routing (Simutrans), congestion-blind routing (W&R:S), and
+exposing internal graph structure in the build UI (Citybound's postmortem).
+The junction/lane redesign (connections as build-time data, lead-car-only
+conflict checks) stays as future work — see research doc §4.
 
 **Z-fighting fix (2026-12-22, rev. 3 — final approach):** once everything sat exactly
 on the 10 m lattice, split ribbon pieces overlapped in a small square around every

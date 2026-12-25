@@ -508,6 +508,25 @@ const SKIRT_COLOR = new THREE.Color(0.62, 0.78, 0.45); // graded earth, slightly
 
 // --- junction trimming ----------------------------------------------------------
 
+// Group the pieces meeting at `node` into roads (pieces collinear through the
+// node — opposite directions — belong to the same road).
+function nodeGroups(net, node) {
+  const groups = [];
+  for (const id of node.segs) {
+    const piece = net.segments.get(id);
+    if (!piece) continue;
+    const arm = pieceArm(piece, node);
+    if (!arm) continue;
+    const hw = roadWidth(ROAD_TYPES[piece.type]) / 2;
+    let g = groups.find((gr) => Math.abs(gr.nx * arm.nx + gr.nz * arm.nz) > 0.985);
+    if (!g) groups.push(g = { nx: arm.nx, nz: arm.nz, maxHw: hw, minId: id, pieces: 0 });
+    g.maxHw = Math.max(g.maxHw, hw);
+    g.minId = Math.min(g.minId, id);
+    g.pieces++;
+  }
+  return groups;
+}
+
 // Direction of a piece's arm at `node`: unit vector pointing AWAY from the
 // node along the piece. Null when the node isn't this piece's endpoint.
 function pieceArm(piece, node) {
@@ -522,28 +541,15 @@ function pieceArm(piece, node) {
 
 // How far to pull this piece's ribbon end back from `node` so it never
 // overlaps another road's ribbon: at every node exactly ONE road stays
-// continuous (the widest one passing through; ties broken by smallest piece
-// id) and every other piece is trimmed back to that road's edge — the trim
+// continuous (the widest one through it — or, where every road ends, the
+// widest one present; ties broken by smallest piece id) and every other
+// piece is trimmed back to that road's edge — the trim
 // distance is measured along the piece's own tangent so oblique junctions
 // work too. Rendering-only: net.pts stay intact (lanes/traffic drive to the
 // node); cars simply cross the continuous road's ribbon over the junction.
 function trimAtNode(net, seg, node) {
   if (!node || node.segs.size <= 1) return 0;
-  // group the pieces meeting at this node into roads (pieces collinear
-  // through the node — opposite directions — belong to the same road)
-  const groups = [];
-  for (const id of node.segs) {
-    const piece = net.segments.get(id);
-    if (!piece) continue;
-    const arm = pieceArm(piece, node);
-    if (!arm) continue;
-    const hw = roadWidth(ROAD_TYPES[piece.type]) / 2;
-    let g = groups.find((gr) => Math.abs(gr.nx * arm.nx + gr.nz * arm.nz) > 0.985);
-    if (!g) groups.push(g = { nx: arm.nx, nz: arm.nz, maxHw: hw, minId: id, pieces: 0 });
-    g.maxHw = Math.max(g.maxHw, hw);
-    g.minId = Math.min(g.minId, id);
-    g.pieces++;
-  }
+  const groups = nodeGroups(net, node);
   const myArm = pieceArm(seg, node);
   if (!myArm) return 0;
   const mine = groups.find((g) => Math.abs(g.nx * myArm.nx + g.nz * myArm.nz) > 0.985);
@@ -563,9 +569,35 @@ function trimAtNode(net, seg, node) {
   // my piece ENDS here: trim back to the through road's edge…
   const through = others.filter((g) => g.pieces >= 2);
   if (through.length) return Math.max(...through.map(edgeDist));
-  // …or, at a corner (every piece ends here), only the higher-id piece yields
-  if (others.length === 1) return mine.minId > others[0].minId ? edgeDist(others[0]) : 0;
-  return 0;
+  // …or, when every road ends here (corner or Y junction), the same priority
+  // contest runs among ALL groups: the widest road stays continuous (ties →
+  // smallest piece id) and every other arm trims back to its edge, so the
+  // junction pad has trimmed cuts to fill instead of bare overlapping ribbons
+  const win = groups.slice().sort((a, b) => (b.maxHw - a.maxHw) || (a.minId - b.minId))[0];
+  const iWin = mine && (win === mine || (win.maxHw === mine.maxHw && win.minId > mine.minId));
+  return iWin ? 0 : edgeDist(win);
+}
+
+// How far this piece's PAINT (edge lines, dashes, median) must stop short of
+// `node` so every junction square reads as bare asphalt. Even when the road's
+// ribbon passes through the junction untrimmed (it wins the contest), its
+// paint would run straight across the pad — the crossing then reads as two
+// overlapped strips instead of an intersection. The pad reaches along this
+// road's axis as far as the farthest other road's edge, so the paint pulls
+// back by exactly that much, and never less than the ribbon trim (which
+// already stops losing arms at the square).
+function markTrimAtNode(net, seg, node) {
+  if (!node || node.segs.size <= 1) return 0;
+  const groups = nodeGroups(net, node);
+  const myArm = pieceArm(seg, node);
+  if (!myArm) return 0;
+  const mine = groups.find((g) => Math.abs(g.nx * myArm.nx + g.nz * myArm.nz) > 0.985);
+  let t = 0;
+  for (const g of groups) {
+    if (g === mine) continue;
+    t = Math.max(t, Math.min(g.maxHw / Math.max(Math.abs(myArm.nx * g.nz - myArm.nz * g.nx), 0.2), 60));
+  }
+  return t;
 }
 
 // pull polyline endpoint i inward toward point j by `amount` (clamped)
@@ -594,8 +626,7 @@ export function rebuildRoads(scene, net) {
     const lift = seg.locked ? 0.32 : 0.24;
     const trimA = trimAtNode(net, seg, net.nodes.get(seg.a));
     const trimB = trimAtNode(net, seg, net.nodes.get(seg.b));
-    const trimmed = trimPolyline(seg.pts, trimA, trimB);
-    // embankment slope: connects the road edge down to the terrain on both
+    const trimmed = trimPolyline(seg.pts, trimA, trimB);    // embankment slope: connects the road edge down to the terrain on both
     // sides (trimmed further so skirt bands stay clear of the continuous road)
     const skirt = new THREE.Mesh(
       skirtGeometry(trimPolyline(seg.pts, trimA + 3, trimB + 3), roadWidth(def), lift, 2.4),
@@ -611,8 +642,12 @@ export function rebuildRoads(scene, net) {
     mesh.userData.segId = seg.id;
     group.add(mesh);
     segMeshes.set(seg.id, mesh);
-    // paint + median, trimmed with the ribbon so junction squares stay bare
-    const mark = markingGeometry(trimmed, def, lift);
+    // paint + median: pulled back past the junction square on BOTH ends so
+    // every crossing shows a bare asphalt intersection instead of the through
+    // road's paint running across it (the ribbon itself keeps its own trim)
+    const markA = Math.max(trimA, markTrimAtNode(net, seg, net.nodes.get(seg.a)));
+    const markB = Math.max(trimB, markTrimAtNode(net, seg, net.nodes.get(seg.b)));
+    const mark = markingGeometry(trimPolyline(seg.pts, markA, markB), def, lift);
     if (mark.white) {
       const m = new THREE.Mesh(mark.white, MARK_MATS.white);
       m.receiveShadow = true;

@@ -213,6 +213,28 @@ building factory:
   trees, buildings). Per-building seed is hashed from its position + district,
   so placement is stable given the same map/network.
 
+**6. Vehicles — modular seeded factory (2026-12-25):** same architecture as the
+building factory, applied to the fleet:
+- `js/render/cars.js` — **pure JS (no three.js)**, Node-testable
+  (`test/cars.test.mjs`, wired into `npm test`). `createVehicle(type, seed)`
+  returns a part list in local space (`box | cyl | wheel` × material keys);
+  proportions derive from `VEHICLE_TYPES` (length/width/h) so gameplay
+  footprints stay authoritative. Same `(type, seed)` ⇒ same vehicle.
+- `js/render/vehicles.js` rewritten: ALL vehicles (moving, parked at
+  destinations, waiting demand, static parked) share ~9 dynamic
+  `InstancedMesh` pools keyed by (geometry, material). Per frame each vehicle
+  writes one slot per part (world matrix = car transform × part transform,
+  cached spec per `(type, seed)`): the whole fleet is ~10 draw calls with
+  zero per-car Mesh objects. API unchanged: `{ sync, setParked }`.
+- Detail per car: real wheels (4–10, per-axle layout), glass greenhouses with
+  roofs, bumpers, mirrors, emissive headlights/taillights; heavy trucks are
+  now cab + separate trailer (own color, rear doors, landing gear, mudflaps,
+  marker lights, exhaust stacks), box trucks have cab + cargo box + 3 axles.
+- Seed-driven variants: roof racks, spoilers, sunroofs, taxi signs, antennas,
+  paint stripes / liveries, rooftop cargo boxes, trailer colors + brand
+  panels, two-tone vans, EV light bar. Fleet cars seed from `car.id`, parked
+  and waiting cars from their position — stable frame to frame.
+
 ---
 
 ## 1. Elevator Pitch

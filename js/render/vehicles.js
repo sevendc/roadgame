@@ -1,15 +1,23 @@
-// Vehicle rendering: one InstancedMesh pair (body + cabin) per vehicle type.
-// Reads live positions from the fleet; no per-car Mesh objects.
-// Also renders static parked cars along district streets.
+// Vehicle rendering: modular, part-based, fully instanced.
+//
+// js/render/cars.js (pure JS, seeded) describes each vehicle as a list of
+// primitive parts; this file merges ALL parts of ALL vehicles — moving, parked
+// and waiting — into a handful of InstancedMesh pools keyed by
+// (geometry, material). Every frame, each vehicle writes one instance slot per
+// part (world matrix = car transform × part transform), so the whole fleet
+// costs ~10 draw calls and zero per-car Mesh objects.
+//
+// Vehicle variants are keyed by (type, seed): fleet cars seed from their id,
+// parked/waiting cars from their position — both stable frame to frame.
 
 import * as THREE from 'three';
 import { VEHICLE_TYPES } from '../data/vehicles.js';
 import { groundHeight } from '../core/terrain.js';
-import { samplePath, pathCum } from '../core/math2d.js';
+import { samplePath, pathCum, mulberry32 } from '../core/math2d.js';
 import { ROAD_TYPES, roadWidth, laneOffset } from '../data/roads.js';
+import { createVehicle } from './cars.js';
 
-const MAX_PER_TYPE = 140;
-const PARKED_PER_TYPE = 120;
+const MAX_VEHICLES = 1800; // safety cap on vehicles rendered per frame
 
 // road crest at a position: sample the ground across the car's width so cars
 // ride the same embankment crest the road ribbon uses (+ road lift 0.22)
@@ -22,50 +30,69 @@ function crestY(x, z, hx, hz, half) {
   ) + 0.22;
 }
 
-// road crest at a car's position
-function carRoadY(car) {
-  return crestY(car.x, car.z, car.hx, car.hz, Math.max(3, car.veh.width));
+// --- pooled geometry / materials -------------------------------------------------
+
+// unit wheel: cylinder with its axis rotated onto x (axle direction), so a
+// wheel part's size is [width, diameter, diameter]
+function wheelGeometry() {
+  const g = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
+  g.rotateZ(Math.PI / 2);
+  return g;
 }
 
+const PART_DEFS = {
+  'box:body': { geo: 'box', mat: () => new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cap: 7200, cast: true },
+  'box:accent': { geo: 'box', mat: () => new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cap: 5400, cast: true },
+  'box:glass': { geo: 'box', mat: () => new THREE.MeshLambertMaterial({ color: 0x1c232b }), tint: false, cap: 5400, cast: true },
+  'box:tire': { geo: 'box', mat: () => new THREE.MeshLambertMaterial({ color: 0x15181c }), tint: false, cap: 4000, cast: true },
+  'box:trim': { geo: 'box', mat: () => new THREE.MeshLambertMaterial({ color: 0x2a2f36 }), tint: false, cap: 14000, cast: true },
+  'box:light': { geo: 'box', mat: () => new THREE.MeshLambertMaterial({ color: 0xfff0c8, emissive: 0xffd77a, emissiveIntensity: 0.7 }), tint: false, cap: 9000, cast: false },
+  'box:tail': { geo: 'box', mat: () => new THREE.MeshLambertMaterial({ color: 0x8a1f1a, emissive: 0xff3b30, emissiveIntensity: 0.45 }), tint: false, cap: 9000, cast: false },
+  'wheel:tire': { geo: 'wheel', mat: () => new THREE.MeshLambertMaterial({ color: 0x15181c }), tint: false, cap: 14000, cast: true },
+  'cyl:trim': { geo: 'cyl', mat: () => new THREE.MeshLambertMaterial({ color: 0x2a2f36 }), tint: false, cap: 5400, cast: true },
+};
+
+// --- renderer ----------------------------------------------------------------------
+
 export function createVehicleRenderer(scene) {
-  const pools = new Map(); // typeKey -> { body, cabin, parkedBody, parkedCabin }
-  const tmpMat = new THREE.Matrix4();
-  const tmpColor = new THREE.Color();
+  const geos = {
+    box: new THREE.BoxGeometry(1, 1, 1),
+    wheel: wheelGeometry(),
+    cyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 10),
+  };
 
-  for (const key in VEHICLE_TYPES) {
-    const v = VEHICLE_TYPES[key];
-    // body: box (length along z)
-    const bodyGeo = new THREE.BoxGeometry(v.width, v.h * 0.62, v.length);
-    bodyGeo.translate(0, v.rideY + v.h * 0.31, 0);
-    const body = new THREE.InstancedMesh(bodyGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_PER_TYPE);
-    body.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    body.castShadow = true;
-    body.count = 0;
-    body.frustumCulled = false;
-    scene.add(body);
+  // one dynamic InstancedMesh per (part kind, material); moving, parked and
+  // waiting vehicles all share these pools
+  const pools = new Map();
+  for (const [key, def] of Object.entries(PART_DEFS)) {
+    const mesh = new THREE.InstancedMesh(geos[def.geo], def.mat(), def.cap);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.count = 0;
+    mesh.castShadow = def.cast;
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+    pools.set(key, { mesh, tint: def.tint, written: 0 });
+  }
 
-    // cabin: smaller dark box on top, offset toward the front
-    const cabLen = v.length * (key === 'heavyTruck' || key === 'boxTruck' ? 0.3 : 0.55);
-    const cabGeo = new THREE.BoxGeometry(v.width * 0.86, v.h * 0.4, cabLen);
-    const frontOff = key === 'heavyTruck' || key === 'boxTruck' ? v.length * 0.3 : -v.length * 0.05;
-    cabGeo.translate(0, v.rideY + v.h * 0.62 + v.h * 0.2, frontOff);
-    const cabin = new THREE.InstancedMesh(cabGeo, new THREE.MeshLambertMaterial({ color: 0x22282e }), MAX_PER_TYPE);
-    cabin.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    cabin.count = 0;
-    cabin.frustumCulled = false;
-    scene.add(cabin);
+  // spec cache: (type, seed) → part list (variants depend only on these)
+  let specCache = new Map();
+  function specFor(type, seed) {
+    const key = `${type}:${seed}`;
+    let spec = specCache.get(key);
+    if (!spec) {
+      if (specCache.size > 2000) specCache = new Map();
+      spec = createVehicle(type, seed).parts;
+      specCache.set(key, spec);
+    }
+    return spec;
+  }
 
-    // parked variants (static, own buffers)
-    const parkedBody = new THREE.InstancedMesh(bodyGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), PARKED_PER_TYPE);
-    parkedBody.castShadow = true;
-    parkedBody.count = 0;
-    parkedBody.frustumCulled = false;
-    const parkedCabin = new THREE.InstancedMesh(cabGeo, cabin.material, PARKED_PER_TYPE);
-    parkedCabin.count = 0;
-    parkedCabin.frustumCulled = false;
-    scene.add(parkedBody, parkedCabin);
-
-    pools.set(key, { body, cabin, parkedBody, parkedCabin });
+  // stable per-vehicle seeds
+  const seedForId = (id) => Math.imul((id | 0) + 0x9e37, 0x9e3779b9) >>> 0;
+  function seedForPos(type, x, z) {
+    let h = 0;
+    for (let i = 0; i < type.length; i++) h = Math.imul(h ^ type.charCodeAt(i), 0x27d4eb2d) >>> 0;
+    return (h ^ Math.imul(Math.round(x * 2) | 0, 0x9e3779b1) ^ Math.imul(Math.round(z * 2) | 0, 0x85ebca6b)) >>> 0;
   }
 
   // static parked cars along locked district streets
@@ -92,68 +119,74 @@ export function createVehicleRenderer(scene) {
         });
       }
     }
-    syncParked([]);
   }
 
-  // compose parked matrices: map-parked cars + fleet cars resting at destinations
-  function syncParked(fleetParked) {
-    const counts = new Map();
-    const all = [...staticParked, ...fleetParked];
-    for (const [, p] of pools) { p.parkedBody.count = 0; p.parkedCabin.count = 0; }
-    for (const car of all) {
-      const pool = pools.get(car.type);
-      if (!pool) continue;
-      const i = counts.get(car.type) ?? 0;
-      if (i >= PARKED_PER_TYPE) continue;
-      counts.set(car.type, i + 1);
-      tmpMat.makeRotationY(car.angle);
-      const hx = Math.sin(car.angle), hz = Math.cos(car.angle);
-      tmpMat.setPosition(car.x, crestY(car.x, car.z, hx, hz, 2.5), car.z);
-      pool.parkedBody.setMatrixAt(i, tmpMat);
-      pool.parkedCabin.setMatrixAt(i, tmpMat);
-      tmpColor.setHex(car.color);
-      pool.parkedBody.setColorAt(i, tmpColor);
+  // write one vehicle's parts into the pools
+  const carM = new THREE.Matrix4();
+  const localM = new THREE.Matrix4();
+  const worldM = new THREE.Matrix4();
+  const tmpPos = new THREE.Vector3();
+  const tmpScale = new THREE.Vector3();
+  const tmpQuat = new THREE.Quaternion();
+  const AXIS_Y = new THREE.Vector3(0, 1, 0);
+  const tmpColor = new THREE.Color();
+  const partColor = new THREE.Color();
+
+  function writeVehicle(v) {
+    const y = crestY(v.x, v.z, v.hx, v.hz, v.half);
+    carM.makeRotationY(v.angle);
+    carM.setPosition(v.x, y, v.z);
+    tmpColor.setHex(v.color);
+    for (const part of specFor(v.type, v.seed)) {
+      const pool = pools.get(`${part.kind}:${part.mat}`);
+      if (!pool || pool.written >= pool.mesh.instanceMatrix.count) continue;
+      const slot = pool.written++;
+      localM.compose(
+        tmpPos.set(part.pos[0], part.pos[1], part.pos[2]),
+        tmpQuat.setFromAxisAngle(AXIS_Y, part.rot ?? 0),
+        tmpScale.set(part.size[0], part.size[1], part.size[2]),
+      );
+      worldM.multiplyMatrices(carM, localM);
+      pool.mesh.setMatrixAt(slot, worldM);
+      if (pool.tint) {
+        pool.mesh.setColorAt(slot, part.color != null ? partColor.setHex(part.color) : tmpColor);
+      }
     }
-    for (const [key, p] of pools) {
-      const n = counts.get(key) ?? 0;
-      p.parkedBody.count = n;
-      p.parkedCabin.count = n;
-      p.parkedBody.instanceMatrix.needsUpdate = true;
-      p.parkedCabin.instanceMatrix.needsUpdate = true;
-      if (p.parkedBody.instanceColor) p.parkedBody.instanceColor.needsUpdate = true;
+  }
+
+  function writeAll(list) {
+    for (const [, p] of pools) p.written = 0;
+    const n = Math.min(list.length, MAX_VEHICLES);
+    for (let i = 0; i < n; i++) writeVehicle(list[i]);
+    for (const [, p] of pools) {
+      p.mesh.count = p.written;
+      p.mesh.instanceMatrix.needsUpdate = true;
+      if (p.tint && p.mesh.instanceColor) p.mesh.instanceColor.needsUpdate = true;
     }
   }
 
   function sync(fleet, waitingCars = []) {
-    const counts = new Map();
-    for (const [, p] of pools) { p.body.count = 0; p.cabin.count = 0; }
-    const parkedFleet = [];
+    const list = [];
     for (const car of fleet.cars) {
-      if (car.mode === 'parked') { parkedFleet.push(car); continue; }
-      const pool = pools.get(car.type);
-      if (!pool) continue;
-      let i = counts.get(car.type) ?? 0;
-      if (i >= MAX_PER_TYPE) continue;
-      counts.set(car.type, i + 1);
-      const rotY = Math.atan2(car.hx, car.hz);
-      tmpMat.makeRotationY(rotY);
-      tmpMat.setPosition(car.x, carRoadY(car), car.z); // on the road surface
-      pool.body.setMatrixAt(i, tmpMat);
-      pool.cabin.setMatrixAt(i, tmpMat);
-      tmpColor.setHex(car.color);
-      pool.body.setColorAt(i, tmpColor);
+      list.push({
+        type: car.type, color: car.color,
+        x: car.x, z: car.z, angle: Math.atan2(car.hx, car.hz),
+        hx: car.hx, hz: car.hz, half: Math.max(3, car.veh.width),
+        seed: seedForId(car.id),
+      });
     }
-    for (const [key, p] of pools) {
-      const n = counts.get(key) ?? 0;
-      p.body.count = n;
-      p.cabin.count = n;
-      p.body.instanceMatrix.needsUpdate = true;
-      p.cabin.instanceMatrix.needsUpdate = true;
-      if (p.body.instanceColor) p.body.instanceColor.needsUpdate = true;
-    }
-    // waiting demand (unrouted trips) is drawn as parked cars at the district
-    // exits — the bubble renderer marks them with their destination
-    syncParked([...parkedFleet, ...waitingCars]);
+    const pushStatic = (p) => {
+      const v = VEHICLE_TYPES[p.type];
+      list.push({
+        type: p.type, color: p.color,
+        x: p.x, z: p.z, angle: p.angle,
+        hx: Math.sin(p.angle), hz: Math.cos(p.angle), half: 2.5,
+        seed: seedForPos(p.type, p.x, p.z),
+      });
+    };
+    for (const w of waitingCars) pushStatic(w);
+    for (const p of staticParked) pushStatic(p);
+    writeAll(list);
   }
 
   return { sync, setParked };

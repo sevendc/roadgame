@@ -167,6 +167,44 @@ export function resolveConnection(net, a, b) {
   return { a: { x: a.x, z: a.z }, b: { x: b.x, z: b.z } };
 }
 
+// Grow a segment's end to meet a road it visibly almost reached. Drag ends are
+// constrained to lattice points, so aiming at a road and releasing short leaves
+// a dead stub with a grass gap and no junction to fill it (the exact-lattice
+// miss sits just outside SNAP_DIST). If the segment's own direction crosses a
+// road's centerline just past the end (≤ 2.5 cells — covers one- and two-cell
+// perpendicular misses (10/20 m) and 45° diagonal misses (7–21 m along the ray);
+// parallel roads never cross the ray), extend the end to the crossing so
+// addSegment splits the target and a real junction forms. Rendering fills the
+// junction for free. Wider gaps read as deliberate stubs and stay put — the
+// live preview shows exactly what will be built. Returns the (possibly
+// unchanged) end point.
+export function nearMissExtend(net, a, b, maxT = CELL * 2.5) {
+  const dx = b.x - a.x, dz = b.z - a.z;
+  const len = Math.hypot(dx, dz);
+  if (len < CELL * 0.5) return { x: b.x, z: b.z };
+  const ux = dx / len, uz = dz / len;
+  let bestT = Infinity;
+  for (const seg of net.segments.values()) {
+    const pts = seg.pts;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const px = pts[i].x, pz = pts[i].z;
+      const vx = pts[i + 1].x - px, vz = pts[i + 1].z - pz;
+      const cross = ux * vz - uz * vx;
+      if (Math.abs(cross) < 1e-9) continue; // ray parallel to this chord
+      const rx = px - b.x, rz = pz - b.z;
+      const t = (rx * vz - rz * vx) / cross; // distance ahead of the end
+      if (t <= 0.25 || t > maxT) continue;
+      // chord parameter via projection (independent of the cross formula)
+      const sl = Math.hypot(vx, vz) || 1;
+      const sProj = ((b.x + ux * t - px) * vx + (b.z + uz * t - pz) * vz) / (sl * sl);
+      if (sProj < 0 || sProj > 1) continue;
+      if (t < bestT) bestT = t;
+    }
+  }
+  if (!isFinite(bestT)) return { x: b.x, z: b.z };
+  return { x: b.x + ux * bestT, z: b.z + uz * bestT };
+}
+
 // If the new straight segment starts ON an existing road and runs along it, the
 // overlapping pieces are absorbed (the player's road replaces their continuation).
 // Deleted pieces are reported in `absorbed` for car lineage tracking.

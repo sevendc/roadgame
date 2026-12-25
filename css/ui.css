@@ -8,7 +8,12 @@ html, body {
   color: #e8ecf0;
 }
 
-#app, #app canvas { position: absolute; inset: 0; display: block; }
+#app, #app canvas {
+  position: absolute; inset: 0; display: block;
+  /* the canvas owns all touch gestures (OrbitControls handles pinch);
+     browsers must not scroll or zoom the page from canvas touches */
+  touch-action: none;
+}
 
 body.building #app canvas { cursor: crosshair; }
 
@@ -16,6 +21,8 @@ body.building #app canvas { cursor: crosshair; }
   position: absolute; inset: 0;
   pointer-events: none;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none; /* no long-press callout on iOS */
 }
 
 #topbar {
@@ -51,6 +58,11 @@ body.building #app canvas { cursor: crosshair; }
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s;
   min-width: 128px;
+  /* big-finger friendly: no 300 ms tap delay, no double-tap zoom, no highlight */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 #toolbar button:hover { background: rgba(40, 52, 64, 0.9); }
@@ -73,6 +85,37 @@ body.building #app canvas { cursor: crosshair; }
   padding: 7px 14px;
   font-size: 12px;
   color: #93a1ac;
+  text-align: center;
+}
+
+/* Undo / Done: always available while a road tool is active — the touch and
+   trackpad stand-ins for Esc / Backspace / right-click */
+#buildbar {
+  position: absolute; top: 12px; right: 12px;
+  display: none; gap: 6px;
+  pointer-events: auto;
+}
+
+body.building #buildbar { display: flex; }
+
+#buildbar button {
+  background: rgba(16, 22, 28, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cdd6dd;
+  border-radius: 8px;
+  padding: 10px 16px;
+  font-size: 14px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+#buildbar button.primary {
+  background: #2f5a3a;
+  border-color: #6fcf8e;
+  color: #eafff1;
+  font-weight: 600;
 }
 
 #toast {
@@ -88,3 +131,56 @@ body.building #app canvas { cursor: crosshair; }
 }
 
 #toast.show { opacity: 1; }
+
+/* --- small screens / touch layout ------------------------------------------- */
+@media (max-width: 720px) {
+  #topbar {
+    gap: 8px 12px;
+    padding: 7px 10px;
+    font-size: 11px;
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: calc(100vw - 16px);
+  }
+  #topbar .stat b { font-size: 12px; }
+
+  /* toolbar becomes a centered bottom row, wrapping to two lines if needed */
+  #toolbar {
+    left: 50%; right: auto; top: auto;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 5px;
+    max-width: calc(100vw - 12px);
+    pointer-events: auto;
+  }
+  #toolbar button {
+    min-width: 0;
+    padding: 10px 11px;
+    font-size: 12px;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+
+  #hint {
+    bottom: calc(120px + env(safe-area-inset-bottom, 0px));
+    font-size: 10px;
+    padding: 6px 10px;
+    max-width: calc(100vw - 20px);
+  }
+
+  /* the toolbar vacated the left edge; Undo/Done live there, clear of the
+     wrapped topbar and the bottom toolbar row */
+  #buildbar {
+    top: 50%;
+    right: auto;
+    transform: translateY(-50%);
+    left: 8px;
+    flex-direction: column;
+  }
+
+  /* below the wrapped topbar */
+  #toast { top: 100px; }
+}

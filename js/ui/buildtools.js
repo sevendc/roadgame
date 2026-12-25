@@ -1,4 +1,5 @@
-// Build tools: road drawing, bulldoze, previews. Mouse-driven.
+// Build tools: road drawing, bulldoze, previews. Pointer-driven (mouse, trackpad
+// and touch — see doc/plan.md §6).
 //
 // Drawing model (OpenLoco/Simutrans hybrid, see doc/research-road-systems.md §3):
 //  - Left-DRAG draws a single segment (unchanged classic flow).
@@ -6,14 +7,23 @@
 //    from the previous anchor and re-anchors there, so a whole multi-segment
 //    road is one continuous gesture. Esc ends the chain, Backspace undoes the
 //    last chained segment (full refund), clicking the anchor again ends it.
-//  - Mouse wheel while dragging or while a chain is active bends the pending
-//    chord into a circular arc (zoom is suspended for the duration).
+//    On touch the HUD Undo/Done buttons do the same job.
+//  - Mouse wheel / trackpad two-finger scroll while dragging or while a chain
+//    is active bends the pending chord into a circular arc. Deltas are scaled
+//    by pixel distance (not per-event steps) so a notched wheel and a smooth
+//    trackpad both give gradual control; zoom stays suspended on mouse, but
+//    NOT on touch — there, pinch is the only zoom while chaining.
 //  - A successful drag commit also re-anchors a chain at its end, so
 //    drag → click → click continues the same road.
+//
+// Touch rules: a second finger is ALWAYS a camera gesture (pinch zoom/pan) —
+// it never starts a road, never commits an anchor, and while a one-finger
+// drawing drag is active the camera gesture is suppressed entirely so the
+// road follows the drawing finger only.
 
 import * as THREE from 'three';
 import { CELL, dist, arcPoints, projectPointPath, segSegIntersect } from '../core/math2d.js';
-import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, commitPath } from '../core/roadgraph.js';
+import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, nearMissExtend, commitPath } from '../core/roadgraph.js';
 import { isWater, height } from '../core/terrain.js';
 import { charge, refund } from '../core/economy.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
@@ -52,7 +62,7 @@ function validateAll(net, pts, type, buildings, districtRects) {
 const SNAP_DIST = 9;      // snap radius for nodes/segments/grid points
 const DIRS = 8;           // 45° direction snapping
 const MAX_BEND = 0.45;    // max bulge as a fraction of chord length
-const BEND_STEP = 6;      // meters of bulge per wheel notch
+const BEND_STEP = 6;      // meters of bulge per 100 px of scroll (≈ one wheel notch)
 const CLICK_PX = 8;       // screen-space threshold that separates a click from a drag
 
 export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange }) {
@@ -88,6 +98,33 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   let pending = null;   // { sx, sy, snap } — left button down, drag-vs-click undecided
   let chain = null;     // { anchor, tool, stack: [{ segId, cost, start }] } | null
   let rightDown = null; // { x, y } — right button down, click-vs-pan undecided
+
+  // --- touch bookkeeping ---------------------------------------------------------
+  // Touch pointers must coexist with OrbitControls' pinch gestures: the first
+  // finger builds, every further finger belongs to the camera, and a gesture
+  // that ever had two fingers down never commits an anchor.
+  const isTouch = (e) => e.pointerType === 'touch';
+  const touches = new Set(); // pointerIds of currently down touch pointers
+  let buildPointer = null;   // touch pointer that owns the current build gesture
+  let multiTouch = false;    // 2+ fingers were down during the current gesture
+  let gestureTouch = false;  // the gesture that started the chain came from touch
+  let touchDrag = false;     // a touch drag is active → camera 2-finger suppressed
+
+  function setZoomSuspended(suspend, force = false) {
+    // On touch, zoom is never suspended: pinch (OrbitControls DOLLY_PAN) is the
+    // only zoom while a chain is pending. Mouse/trackpad wheel must stay
+    // suspended so the scroll bends the road instead of zooming.
+    if (!force && gestureTouch) return;
+    getState().controls.enableZoom = !suspend;
+  }
+
+  // while a one-finger touch drag draws a road, two-finger camera gestures are
+  // off so the road end tracks the drawing finger only
+  function setTouchCameraLock(lock) {
+    const controls = getState().controls;
+    if (controls.touches) controls.touches.TWO = lock ? null : THREE.TOUCH.DOLLY_PAN;
+    touchDrag = lock;
+  }
 
   function groundPoint(e) {
     const rect = domElement.getBoundingClientRect();
@@ -175,7 +212,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     chain = { anchor, tool: hud.tool, stack: chain ? chain.stack : [] };
     setAnchorMarker(anchor);
     // wheel now bends the pending segment instead of zooming
-    getState().controls.enableZoom = false;
+    setZoomSuspended(true);
   }
 
   function reAnchor(p) {
@@ -188,19 +225,22 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     chain = null;
     anchorMarker.visible = false;
     clearPreview();
-    getState().controls.enableZoom = true;
+    setZoomSuspended(false, true);
   }
 
-  // right-click / Esc: back out of whatever build state is active
+  // right-click / Esc / Done button / pointercancel: back out of whatever
+  // build state is active
   function cancelBuild() {
     pending = null;
+    buildPointer = null;
+    if (touchDrag) setTouchCameraLock(false);
     if (dragging) {
       dragging = false;
       clearPreview();
       lastValid = null;
     }
     if (chain) endChain();
-    else getState().controls.enableZoom = true;
+    else setZoomSuspended(false, true);
   }
 
   // --- path evaluation / commit -------------------------------------------------
@@ -210,14 +250,24 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   function evaluatePath(start, rawEnd, bendVal) {
     // snap the endpoint onto nearby nodes/segments so connections close cleanly
     const snap = snapPoint(rawEnd);
-    const end = snap.d < SNAP_DIST ? { x: snap.x, z: snap.z } : rawEnd;
-    if (dist(start.x, start.z, end.x, end.z) < CELL * 0.4) { clearPreview(); return null; }
+    let end = snap.d < SNAP_DIST ? { x: snap.x, z: snap.z } : rawEnd;
+    const net = getState().net;
+    // near-miss connect at BOTH ends: a lattice-rounded end (or a free-hand
+    // start) up to ~2.5 cells short of a road it was aimed at grows onto that
+    // road's centerline, so every draw either crosses or T-connects — Mini
+    // Motorways' lesson that starting a draw is the hard problem. Parallel
+    // roads never cross the ray, so deliberate parallel builds stay put.
+    if (!snap.node && !snap.onSeg) end = nearMissExtend(net, start, end);
+    let sta = start;
+    const startSnap = snapPoint(start);
+    if (!startSnap.node && !startSnap.onSeg) sta = nearMissExtend(net, end, sta);
+    if (dist(sta.x, sta.z, end.x, end.z) < CELL * 0.4) { clearPreview(); return null; }
     let pts;
     if (Math.abs(bendVal) >= 0.75) {
-      pts = arcPoints(start, end, bendVal) ?? [start, end];
+      pts = arcPoints(sta, end, bendVal) ?? [sta, end];
     } else {
       // resolve collinear meeting (trim overshoots into district roads)
-      const r = resolveConnection(getState().net, start, end);
+      const r = resolveConnection(net, sta, end);
       if (!r) { clearPreview(); return null; }
       pts = [r.a, r.b];
     }
@@ -247,6 +297,18 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   // --- input handlers ------------------------------------------------------------
 
   function onDown(e) {
+    // secondary finger: always a camera gesture (pinch), never a build action
+    if (isTouch(e)) {
+      if (touches.has(e.pointerId)) return;
+      touches.add(e.pointerId);
+      if (touches.size > 1) { multiTouch = true; return; }
+      buildPointer = e.pointerId;
+      gestureTouch = true;
+    } else {
+      gestureTouch = false;
+    }
+    // Shift+left-drag is the trackpad pan gesture — camera owns it
+    if (e.shiftKey && !isTouch(e)) return;
     if (e.button === 2) {
       // right button: remember position so a right-CLICK (not a pan drag)
       // can cancel the pending/active build below
@@ -268,6 +330,8 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   }
 
   function onMove(e) {
+    // a second finger must not move the road the first finger is drawing
+    if (isTouch(e) && buildPointer != null && e.pointerId !== buildPointer) return;
     const p = groundPoint(e);
     if (!p) return;
     if (dragging) {
@@ -275,7 +339,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       lastValid = evaluatePath(startPt, raw, bend);
       return;
     }
-    if (pending && (e.buttons === undefined || (e.buttons & 1))) {
+    if (pending && !multiTouch && (e.buttons === undefined || (e.buttons & 1))) {
       // drag begins only once the pointer clearly moved — before that it might
       // still be a chain click (OpenLoco's tool-down/tool-drag split)
       if (Math.hypot(e.clientX - pending.sx, e.clientY - pending.sy) > CLICK_PX) {
@@ -285,7 +349,8 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
         bend = 0;
         lastValid = null;
         // the wheel now bends the road instead of zooming
-        getState().controls.enableZoom = false;
+        setZoomSuspended(true);
+        if (isTouch(e)) setTouchCameraLock(true);
         const raw = constrainEnd(startPt, p);
         lastValid = evaluatePath(startPt, raw, bend);
       }
@@ -321,42 +386,59 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       return;
     }
     if (e.button !== 0) return;
-    if (dragging) {
-      dragging = false;
-      clearPreview();
-      const lv = lastValid;
-      lastValid = null;
-      const res = tryCommit(lv);
-      if (res) {
-        // the road continues: re-anchor (or start) a chain at the new endpoint
-        if (chain) reAnchor({ x: lv.pts.at(-1).x, z: lv.pts.at(-1).z });
-        else setChain({ x: lv.pts.at(-1).x, z: lv.pts.at(-1).z });
+    // try/finally so touch flags always reset once the last finger lifts —
+    // including the paths that return early below
+    try {
+      if (isTouch(e)) {
+        const wasMulti = multiTouch;
+        touches.delete(e.pointerId);
+        // a secondary finger lifting never commits anything
+        if (buildPointer != null && e.pointerId !== buildPointer) return;
+        buildPointer = null;
+        // a gesture that ever had two fingers down never places an anchor
+        // (an active drag is exempt: it was already a deliberate draw)
+        if (wasMulti && !dragging) { pending = null; return; }
       }
-      if (!chain) getState().controls.enableZoom = true;
-      return;
-    }
-    const pend = pending;
-    pending = null;
-    if (!pend) return;
-    const p = groundPoint(e);
-    if (!p) return;
-    const snap = snapPoint(p);
-    if (chain && chain.tool === hud.tool) {
-      if (dist(snap.x, snap.z, chain.anchor.x, chain.anchor.z) < 0.6) { endChain(); return; }
-      const raw = constrainEnd(chain.anchor, snap);
-      const ev = evaluatePath(chain.anchor, raw, bend);
-      clearPreview();
-      const start = chain.anchor;
-      const res = tryCommit(ev);
-      if (res) {
-        chain.stack.push({ ids: res.ids, cost: ev.v.cost, start });
-        reAnchor({ x: ev.pts.at(-1).x, z: ev.pts.at(-1).z });
-        bend = 0;
+      if (touchDrag) setTouchCameraLock(false);
+      if (dragging) {
+        dragging = false;
+        clearPreview();
+        const lv = lastValid;
+        lastValid = null;
+        const res = tryCommit(lv);
+        if (res) {
+          // the road continues: re-anchor (or start) a chain at the new endpoint
+          if (chain) reAnchor({ x: lv.pts.at(-1).x, z: lv.pts.at(-1).z });
+          else setChain({ x: lv.pts.at(-1).x, z: lv.pts.at(-1).z });
+        }
+        if (!chain) setZoomSuspended(false, true);
+        return;
       }
-    } else {
-      // first click starts a chain at the snapped point
-      setChain({ x: snap.x, z: snap.z });
-      hud.toast('Click to continue the road · Wheel bends · Esc finishes · Backspace undoes', false);
+      const pend = pending;
+      pending = null;
+      if (!pend) return;
+      const p = groundPoint(e);
+      if (!p) return;
+      const snap = snapPoint(p);
+      if (chain && chain.tool === hud.tool) {
+        if (dist(snap.x, snap.z, chain.anchor.x, chain.anchor.z) < 0.6) { endChain(); return; }
+        const raw = constrainEnd(chain.anchor, snap);
+        const ev = evaluatePath(chain.anchor, raw, bend);
+        clearPreview();
+        const start = chain.anchor;
+        const res = tryCommit(ev);
+        if (res) {
+          chain.stack.push({ ids: res.ids, cost: ev.v.cost, start });
+          reAnchor({ x: ev.pts.at(-1).x, z: ev.pts.at(-1).z });
+          bend = 0;
+        }
+      } else {
+        // first click starts a chain at the snapped point
+        setChain({ x: snap.x, z: snap.z });
+        hud.toast(chainHintText(), false);
+      }
+    } finally {
+      if (touches.size === 0) { multiTouch = false; gestureTouch = false; }
     }
   }
 
@@ -376,15 +458,25 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     onChange();
   }
 
-  // mouse wheel bends the pending road (drag or chain) — zoom is suspended
+  // mouse wheel / trackpad scroll bends the pending road (drag or chain) —
+  // zoom is suspended for mouse gestures (setZoomSuspended). Deltas are scaled
+  // by pixel distance so a smooth trackpad bends gradually instead of jumping
+  // a full step per tiny scroll event; a notched wheel notch (~100 px) bends
+  // the same 6 m as before. Per-event clamp keeps a momentum flick from
+  // teleporting the bulge to its limit.
+  const BEND_PER_PX = BEND_STEP / 100;
   function onWheel(e) {
     const start = dragging ? startPt : (chain ? chain.anchor : null);
     if (!start) return;
     e.preventDefault();
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 16;       // lines → px
+    else if (e.deltaMode === 2) dy *= 100; // pages → px
+    dy = Math.max(-120, Math.min(120, dy));
     const raw = constrainEnd(start, lastGround ?? start);
     const L = Math.hypot(raw.x - start.x, raw.z - start.z);
     const maxBend = L * MAX_BEND;
-    bend = Math.max(-maxBend, Math.min(maxBend, bend + (e.deltaY < 0 ? BEND_STEP : -BEND_STEP)));
+    bend = Math.max(-maxBend, Math.min(maxBend, bend - dy * BEND_PER_PX));
     const ev = evaluatePath(start, raw, bend);
     if (dragging) lastValid = ev;
   }
@@ -422,15 +514,48 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     }
   }
 
+  // touch: a canceled pointer (browser takes over, e.g. edge swipe) backs out
+  function onPointerCancel(e) {
+    if (!isTouch(e)) return;
+    touches.delete(e.pointerId);
+    if (buildPointer != null && e.pointerId !== buildPointer) return;
+    cancelBuild();
+    if (touches.size === 0) { multiTouch = false; gestureTouch = false; }
+  }
+
   // ground coords for the wheel update: reuse the last pointermove position
   let lastGround = null;
 
   domElement.addEventListener('pointerdown', onDown);
-  domElement.addEventListener('pointermove', (e) => { lastGround = groundPoint(e); onMove(e); });
+  domElement.addEventListener('pointermove', (e) => {
+    // don't let a secondary finger move the wheel-bend reference point
+    if (!isTouch(e) || buildPointer == null || e.pointerId === buildPointer) {
+      lastGround = groundPoint(e);
+    }
+    onMove(e);
+  });
   domElement.addEventListener('pointerup', onUp);
+  domElement.addEventListener('pointercancel', onPointerCancel);
   domElement.addEventListener('wheel', onWheel, { passive: false });
   // right-click cancels the build tool — don't let the browser menu through
   domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
-  return {};
+  // chain hint, per input family (touch has no Esc/wheel/Backspace)
+  const coarsePointer = typeof matchMedia === 'function'
+    && matchMedia('(pointer: coarse)').matches;
+  const chainHintText = () => (coarsePointer
+    ? 'Tap to continue the road · Done ends it · Pinch zooms'
+    : 'Click to continue the road · Wheel bends · Esc finishes · Backspace undoes');
+
+  return {
+    // HUD Undo/Done buttons (also the touch path for Esc / Backspace)
+    cancel: cancelBuild,
+    undo: chainUndo,
+    // test/debug visibility (test/debug-touch.mjs): live build-tool state
+    debug: {
+      get chain() { return chain; },
+      get dragging() { return dragging; },
+      get pending() { return pending; },
+    },
+  };
 }

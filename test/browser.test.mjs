@@ -105,7 +105,9 @@ try {
   check('road spend consistent (1120 + 320 + 640)', spendAfter3 === 2080);
 
   // 4b. curved road: drag a chord from the Housing South anchor eastward and
-  //     bend it with the mouse wheel while dragging (zoom is suspended)
+  //     bend it with the mouse wheel while dragging (zoom is suspended).
+  //     Wheel deltas are scaled by pixel distance (BEND_STEP per 100 px) with
+  //     a per-event clamp, so this single -240 event bends ≈ +7.2 m.
   const segCountBeforeCurve = await page.evaluate(() => window.__game.net.segments.size);
   const f = await page.evaluate(() => window.__game.worldToScreen(-60, 120));
   const g = await page.evaluate(() => window.__game.worldToScreen(20, 120));

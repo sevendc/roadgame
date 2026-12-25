@@ -74,7 +74,7 @@ const state = {
   districtRects: () => map.districts.map((d) => d.rect),
 };
 
-createBuildTools({
+const build = createBuildTools({
   scene,
   camera: cam.camera,
   domElement: renderer.domElement,
@@ -89,6 +89,8 @@ createBuildTools({
     trees.update(net);
   },
 });
+// the HUD Undo/Done buttons back up Esc/Backspace on touch screens and trackpads
+hud.setBuildActions(() => build.undo(), () => build.cancel());
 
 // start with the street tool so the first left-drag draws a road
 hud.setTool('street');
@@ -106,6 +108,7 @@ window.__game = {
   controls: cam.controls,
   cityFx,
   THREE,
+  build,
   worldToScreen(x, z) {
     const v = new THREE.Vector3(x, 0, z).project(cam.camera);
     return {

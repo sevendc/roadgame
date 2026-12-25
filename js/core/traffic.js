@@ -316,7 +316,9 @@ function findLeader(fleet, car, graph) {
 // trip; portal-destination trips never park — they despawn (leave the map).
 function parkCar(fleet, car, edge, lane) {
   const def = ROAD_TYPES[edge.type];
-  const stopS = Math.max(0, lane.length - 7);
+  // park just beside where the car actually stopped (no backward jump to a
+  // fixed spot near the anchor — the arrival should read as a smooth stop)
+  const stopS = Math.min(Math.max(car.s - 1, 2), Math.max(2, lane.length - 2));
   const r = samplePath(lane.pts, lane.cum, stopS);
   const off = laneOffset(def, car.laneIdx) + 1.6; // onto the shoulder
   car.mode = 'parked';

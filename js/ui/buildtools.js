@@ -35,7 +35,15 @@ function validateAll(net, pts, type, buildings, districtRects) {
       }
     }
     for (const o of buildings) {
-      if (dist(p.x, p.z, o.x, o.z) < o.r) return { ok: false, reason: 'Blocked by buildings' };
+      // obstacle = the building's axis-aligned footprint (+ small margin);
+      // coarse circle fallback for registries without rect extents
+      if (o.ex !== undefined) {
+        if (Math.abs(p.x - o.x) < o.ex + 1.2 && Math.abs(p.z - o.z) < o.ez + 1.2) {
+          return { ok: false, reason: 'Blocked by buildings' };
+        }
+      } else if (dist(p.x, p.z, o.x, o.z) < o.r) {
+        return { ok: false, reason: 'Blocked by buildings' };
+      }
     }
   }
   return v;

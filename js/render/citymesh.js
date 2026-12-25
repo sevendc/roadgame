@@ -4,24 +4,15 @@
 
 import * as THREE from 'three';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
-import { pathCum, samplePath } from '../core/math2d.js';
+import { pathCum, samplePath, mulberry32 } from '../core/math2d.js';
 import { height as heightField, groundHeight, setGroundGrid, isWater, waterLevel } from '../core/terrain.js';
 import { createWater } from './water.js';
+import { createBuilding } from './houses.js';
 
 // everything that sits ON the terrain samples the ground mesh's surface
 const terrainH = groundHeight;
 
 // --- helpers -----------------------------------------------------------------
-
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function loadTexture(file, repeatX = 1, repeatY = 1) {
   const tex = new THREE.TextureLoader().load(`assets/textures/${file}`);
@@ -767,129 +758,160 @@ export function createTrees(scene, net, map) {
 }
 
 // --- district buildings -----------------------------------------------------------
+//
+// Placement is generic (grid + street clearance per district); the buildings
+// themselves come from the modular factory in js/render/houses.js, which
+// returns per-building part lists. Parts are merged into InstancedMesh pools
+// keyed by (geometry, material), so the whole city is a handful of draw calls.
 
 export function createBuildings(scene, map, net) {
   const rand = mulberry32(90210);
-  const bodies = { housing: [], commercial: [], industrial: [] };
-  const roofs = []; // { x, z, y, rx, rz, h, color }
-  const chimneys = [];
+  const buildings = []; // { x, z, rot, parts }
   const spots = []; // obstacle registry for build validation
 
   // candidate spots on a grid inside each district, away from streets
-  for (const d of map.districts) {
+  map.districts.forEach((d, di) => {
     const r = d.rect;
     const kind = d.name.includes('Housing') ? 'housing'
       : d.name.includes('Commercial') ? 'commercial' : 'industrial';
     for (let gx = r.minX + 10; gx < r.maxX - 8; gx += 14) {
       for (let gz = r.minZ + 10; gz < r.maxZ - 8; gz += 14) {
         const x = gx + (rand() - 0.5) * 5, z = gz + (rand() - 0.5) * 5;
-        // keep clear of streets
+        const rot = rand() < 0.5 ? 0 : Math.PI / 2;
+        // deterministic per-building seed from its position (+ district)
+        const seed = (Math.imul(Math.round(x * 8) | 0, 0x27d4eb2d)
+          ^ Math.imul(Math.round(z * 8) | 0, 0x9e3779b1)
+          ^ Math.imul(di + 1, 0x85ebca6b)) >>> 0;
+        let spec;
+        if (kind === 'housing') {
+          const roll = rand();
+          if (roll < 0.45) spec = createBuilding('cottage', { w: 4.2 + rand() * 1.6, l: 5 + rand() * 2 }, seed);
+          else if (roll < 0.75) spec = createBuilding('ranch', { w: 5.5 + rand() * 1.5, l: 7 + rand() * 1.5, h: 3 + rand() * 0.5 }, seed);
+          else spec = createBuilding('townhouse', { w: 4.8 + rand() * 1.2, l: 5.5 + rand() * 1, h: 5.2 + rand() * 2.4 }, seed);
+        } else if (kind === 'commercial') {
+          spec = createBuilding('commercial', { w: 9 + rand() * 6, l: 9 + rand() * 6, h: 8 + rand() * 8 }, seed);
+        } else {
+          spec = createBuilding('industrial', { w: 11 + rand() * 8, l: 10 + rand() * 4, h: 7 + rand() * 4 }, seed);
+        }
+        const fp = spec.footprint;
+        // axis-aligned half extents (rot is only ever 0 or 90°)
+        const ex = (rot ? fp.l : fp.w) / 2, ez = (rot ? fp.w : fp.l) / 2;
+        // keep the footprint clear of every street corridor: no building may
+        // overlap a road ribbon (grown by a small margin), so roads that run
+        // along existing streets — or their extensions — always stay buildable
         let near = false;
         for (const seg of net.segments.values()) {
+          const half = roadWidth(ROAD_TYPES[seg.type]) / 2 + 0.4;
           for (let k = 0; k < seg.pts.length - 1; k++) {
-            const a = seg.pts[k], b = seg.pts[k + 1];
-            const dx = b.x - a.x, dz = b.z - a.z;
-            const L2 = dx * dx + dz * dz;
-            let t = L2 > 1e-9 ? ((x - a.x) * dx + (z - a.z) * dz) / L2 : 0;
-            t = Math.max(0, Math.min(1, t));
-            if (Math.hypot(x - (a.x + t * dx), z - (a.z + t * dz)) < roadWidth(ROAD_TYPES[seg.type]) / 2 + 4.5) {
+            if (segHitsRect(seg.pts[k], seg.pts[k + 1], x, z, ex + half, ez + half)) {
               near = true; break;
             }
           }
           if (near) break;
         }
         if (near) continue;
-        if (kind === 'housing') {
-          const w = 4 + rand() * 2.5, l = 5 + rand() * 4, h = 3.2 + rand() * 2.6;
-          bodies.housing.push({ x, z, w, l, h, rot: rand() < 0.5 ? 0 : Math.PI / 2, color: pickHousingColor(rand) });
-          roofs.push({ x, z, w: w + 0.7, l: l + 0.7, h: 1.6 + rand() * 1.1, color: 0x8a4a3a });
-          spots.push({ x, z, r: Math.max(w, l) * 0.75 + 2.5 });
-        } else if (kind === 'commercial') {
-          const w = 10 + rand() * 8, l = 10 + rand() * 8, h = 8 + rand() * 9;
-          bodies.commercial.push({ x, z, w, l, h, rot: 0, color: pickCommercialColor(rand) });
-          spots.push({ x, z, r: Math.max(w, l) * 0.75 + 2.5 });
-        } else {
-          const w = 14 + rand() * 14, l = 14 + rand() * 14, h = 7 + rand() * 5;
-          bodies.industrial.push({ x, z, w, l, h, rot: 0, color: pickIndustrialColor(rand) });
-          if (rand() < 0.6) chimneys.push({ x: x + w * 0.3, z: z + l * 0.25, h: 13 + rand() * 7 });
-          spots.push({ x, z, r: Math.max(w, l) * 0.75 + 2.5 });
-        }
+        buildings.push({ x, z, rot, parts: spec.parts });
+        // obstacle registry: rect test in buildtools (r kept as a coarse
+        // circle fallback for anything still reading it)
+        spots.push({ x, z, ex, ez, r: Math.max(fp.w, fp.l) * 0.75 + 2.5 });
       }
     }
-  }
+  });
 
-  const facadeMat = new THREE.MeshLambertMaterial({ map: loadTexture('facade.png', 2, 2), color: 0xffffff });
-  const roofMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  const chimneyMat = new THREE.MeshLambertMaterial({ color: 0x8a5a4a });
-
-  function addInstanced(list, geo, yOffsetFor) {
-    const mesh = new THREE.InstancedMesh(geo, facadeMat.clone(), Math.max(list.length, 1));
-    mesh.count = list.length;
-    mesh.castShadow = true;
-    mesh.frustumCulled = false;
-    const m = new THREE.Matrix4();
-    list.forEach((b, i) => {
-      m.makeRotationY(b.rot ?? 0);
-      m.scale(new THREE.Vector3(b.w, b.h, b.l));
-      m.setPosition(b.x, (b.h / 2) + yOffsetFor(b) + terrainH(b.x, b.z), b.z);
-      mesh.setMatrixAt(i, m);
-      mesh.setColorAt(i, new THREE.Color(b.color));
-    });
-    scene.add(mesh);
-    return mesh;
-  }
-
-  // housing: boxes + pyramid roofs
-  addInstanced(bodies.housing, new THREE.BoxGeometry(1, 1, 1), () => 0);
-  const roofGeo = new THREE.ConeGeometry(0.72, 1, 4); // unit pyramid, scaled per roof
-  roofGeo.rotateY(Math.PI / 4);
-  const roofMesh = new THREE.InstancedMesh(roofGeo, roofMat, Math.max(roofs.length, 1));
-  roofMesh.count = roofs.length;
-  roofMesh.castShadow = true;
-  roofMesh.frustumCulled = false;
-  {
-    const m = new THREE.Matrix4();
-    roofs.forEach((rf, i) => {
-      const body = bodies.housing[i];
-      m.makeRotationY(body.rot ?? 0);
-      m.scale(new THREE.Vector3(rf.w, rf.h, rf.l));
-      m.setPosition(rf.x, body.h + rf.h / 2 + terrainH(rf.x, rf.z), rf.z);
-      roofMesh.setMatrixAt(i, m);
-      roofMesh.setColorAt(i, new THREE.Color(rf.color));
-    });
-  }
-  scene.add(roofMesh);
-
-  addInstanced(bodies.commercial, new THREE.BoxGeometry(1, 1, 1), () => 0);
-  addInstanced(bodies.industrial, new THREE.BoxGeometry(1, 1, 1), () => 0);
-
-  // industrial chimneys
-  if (chimneys.length) {
-    const cGeo = new THREE.CylinderGeometry(0.9, 1.3, 1, 6);
-    const cMesh = new THREE.InstancedMesh(cGeo, chimneyMat, chimneys.length);
-    cMesh.castShadow = true;
-    const m = new THREE.Matrix4();
-    chimneys.forEach((c, i) => {
-      m.identity();
-      m.scale(new THREE.Vector3(1, c.h, 1));
-      m.setPosition(c.x, c.h / 2 + terrainH(c.x, c.z), c.z);
-      cMesh.setMatrixAt(i, m);
-    });
-    scene.add(cMesh);
-  }
-
+  assembleBuildings(scene, buildings);
   return { spots };
 }
 
-function pickHousingColor(rand) {
-  const palette = [0xd9b38c, 0xc9d4c5, 0xd9c9a3, 0xb8c9d4, 0xd4b8b8, 0xe0d6c2];
-  return palette[(rand() * palette.length) | 0];
+// Segment vs axis-aligned rectangle intersection (Liang–Barsky slab clip).
+// Rect is centered at (cx, cz) with half extents (hx, hz).
+function segHitsRect(a, b, cx, cz, hx, hz) {
+  const dx = b.x - a.x, dz = b.z - a.z;
+  let t0 = 0, t1 = 1;
+  const edges = [
+    [-dx, a.x - (cx - hx)], [dx, (cx + hx) - a.x], // x slab
+    [-dz, a.z - (cz - hz)], [dz, (cz + hz) - a.z], // z slab
+  ];
+  for (const [p, q] of edges) {
+    if (Math.abs(p) < 1e-9) { if (q < 0) return false; continue; }
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+    else { if (t < t0) return false; if (t < t1) t1 = t; }
+  }
+  return t0 <= t1;
 }
-function pickCommercialColor(rand) {
-  const palette = [0x9fc4c0, 0xcfd8dc, 0xb8cfd9, 0xd9d0c0, 0xa8b8c4];
-  return palette[(rand() * palette.length) | 0];
+
+// Unit geometries shared by every pool; parts are scaled per instance.
+function gableRoofGeometry() {
+  // unit gable roof centered on origin: footprint [-0.5, 0.5]^2, eaves at
+  // y = -0.5, ridge at y = +0.5 running along z. Non-indexed → flat facets.
+  const A = [-0.5, -0.5, -0.5], B = [0.5, -0.5, -0.5], C = [0.5, -0.5, 0.5], D = [-0.5, -0.5, 0.5];
+  const R0 = [0, 0.5, -0.5], R1 = [0, 0.5, 0.5];
+  const tris = [
+    R1, C, B, R1, B, R0, // +x slope
+    R0, A, D, R0, D, R1, // -x slope
+    A, R0, B, C, R1, D, // gable ends
+  ];
+  const pos = new Float32Array(tris.length * 3);
+  tris.forEach((v, i) => pos.set(v, i * 3));
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  return geo;
 }
-function pickIndustrialColor(rand) {
-  const palette = [0x9aa4ac, 0x8a939c, 0xa3a8ad, 0x8f9aa8];
-  return palette[(rand() * palette.length) | 0];
+
+function assembleBuildings(scene, buildings) {
+  const geos = {
+    box: new THREE.BoxGeometry(1, 1, 1),
+    pyramid: (() => { const g = new THREE.ConeGeometry(0.72, 1, 4); g.rotateY(Math.PI / 4); return g; })(),
+    gable: gableRoofGeometry(),
+    cyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 10),
+  };
+  // one material per part-mat key; tinted pools get per-instance colors
+  const mats = {
+    wall: { mat: new THREE.MeshLambertMaterial({ map: loadTexture('facade.png', 2, 2) }), tint: true, cast: true },
+    trim: { mat: new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cast: true },
+    roof: { mat: new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cast: true },
+    metal: { mat: new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cast: true },
+    concrete: { mat: new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cast: true },
+    door: { mat: new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cast: true },
+    glass: { mat: new THREE.MeshLambertMaterial({ color: 0x26313d }), tint: false, cast: false },
+    lit: { mat: new THREE.MeshLambertMaterial({ color: 0x584a2e, emissive: 0xffc26e, emissiveIntensity: 0.5 }), tint: false, cast: false },
+  };
+
+  // bucket every part of every building into pools keyed by (kind, mat)
+  const pools = new Map();
+  for (const b of buildings) {
+    const baseY = terrainH(b.x, b.z);
+    const c = Math.cos(b.rot), s = Math.sin(b.rot);
+    for (const p of b.parts) {
+      const key = `${p.kind}:${p.mat}`;
+      let pool = pools.get(key);
+      if (!pool) { pool = { geo: geos[p.kind], def: mats[p.mat], list: [] }; pools.set(key, pool); }
+      pool.list.push({
+        x: b.x + p.pos[0] * c + p.pos[2] * s,
+        z: b.z - p.pos[0] * s + p.pos[2] * c,
+        y: baseY + p.pos[1],
+        sx: p.size[0], sy: p.size[1], sz: p.size[2],
+        rot: b.rot + (p.rot ?? 0),
+        color: p.color ?? 0xffffff,
+      });
+    }
+  }
+
+  const m = new THREE.Matrix4(), col = new THREE.Color();
+  for (const { geo, def, list } of pools.values()) {
+    const mesh = new THREE.InstancedMesh(geo, def.mat, list.length);
+    mesh.count = list.length;
+    mesh.castShadow = def.cast;
+    mesh.frustumCulled = false;
+    list.forEach((it, i) => {
+      m.makeRotationY(it.rot);
+      m.scale(new THREE.Vector3(it.sx, it.sy, it.sz));
+      m.setPosition(it.x, it.y, it.z);
+      mesh.setMatrixAt(i, m);
+      if (def.tint) mesh.setColorAt(i, col.set(it.color));
+    });
+    if (def.tint && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    scene.add(mesh);
+  }
 }

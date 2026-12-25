@@ -185,6 +185,34 @@ Verified with a headless static-scene multi-frame pixel diff (fleet + demand
 frozen): junction close-up 0.000 % changed, and every remaining diff traces to
 the animated water shader (river/lake), not roads.
 
+**5. District buildings — modular seeded factory (2026-12-25):** replaced the old
+monolithic `createBuildings` (3 box kinds + pyramids + chimneys) with a modular
+building factory:
+- `js/render/houses.js` — **pure JS (no three.js)**, Node-testable
+  (`test/houses.test.mjs`, wired into `npm test`). Each `create*()` returns a
+  building SPEC in local space: a list of primitive parts
+  (`box | pyramid | gable | cyl` × material keys) + a footprint. Same
+  `(params, seed)` ⇒ same building; seed varies roof style, window mix, lit
+  windows, porches, chimneys, dormers, AC units, shutters, storefronts, roof
+  clutter. Styles: `createCottage`, `createRanch`, `createTownhouse`,
+  `createCommercialBlock`, `createIndustrialHouse(w, h, seed, l)`; dispatchers
+  `createHouse` (seed-picked style) and `createBuilding(kind, dims, seed)`.
+- `citymesh.js` merges all parts into `InstancedMesh` pools keyed by
+  (geometry, material) — ~16 draw calls for ~2 000 parts. Unit geometries
+  shared; the gable roof is a custom non-indexed flat-shaded BufferGeometry.
+- **Placement is footprint-aware**: a spot is rejected if the building's
+  axis-aligned footprint (grown by `roadWidth/2 + 0.4`) intersects any street
+  segment (Liang–Barsky slab test). Invariant: no building overlaps a road
+  ribbon, so roads along existing streets (or their extensions) always stay
+  buildable — the old center-point clearance let large obstacle circles cross
+  streets and (by seed luck) blocked tested player roads.
+- Build validation (`buildtools.js`) now tests obstacles as their footprint
+  rectangle (+1.2 m margin) instead of a fat circle; spots carry
+  `{ x, z, ex, ez, r }` (r kept as a coarse fallback).
+- Determinism: `mulberry32` moved to `js/core/math2d.js` (shared by terrain,
+  trees, buildings). Per-building seed is hashed from its position + district,
+  so placement is stable given the same map/network.
+
 ---
 
 ## 1. Elevator Pitch

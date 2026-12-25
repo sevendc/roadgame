@@ -14,3 +14,6 @@ Thumbs.db
 # Test / build artifacts
 test-results/
 playwright-report/
+
+# generated screenshots (ad-hoc debug/shot scripts; keep the curated ones tracked)
+test/shots/*

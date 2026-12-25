@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
+import { pathCum, samplePath } from '../core/math2d.js';
 import { height as heightField, groundHeight, setGroundGrid, isWater, waterLevel } from '../core/terrain.js';
 import { createWater } from './water.js';
 
@@ -234,14 +235,24 @@ export function ribbonGeometry(pts, w, lift = 0.06, tileLen = 7) {
   return geo;
 }
 
-// road surface height at one cross-section: highest of center and both edges —
-// the embankment crest (skirts slope from here down to the terrain)
+// road surface height at one cross-section: the highest ground sample across
+// the road rectangle. Sampled DENSELY (lateral × along): the terrain mesh is
+// bilinear between its grid samples and can bulge well above a sparse max-of-3
+// sampling — at grazing camera angles such bulges occlude the ribbon and read
+// as gaps at junction seams (verified via downward raycasts). A dense crest
+// keeps the ribbon (and the paint riding it) above the rendered terrain.
 export function roadSurfaceY(px, pz, nx, nz, hw) {
-  return Math.max(
-    groundHeight(px, pz),
-    groundHeight(px + nx * hw, pz + nz * hw),
-    groundHeight(px - nx * hw, pz - nz * hw)
-  );
+  const tx = nz, tz = -nx; // along-track tangent from the cross-section normal
+  let m = -Infinity;
+  for (let i = 0; i <= 6; i++) {
+    const u = -hw + (2 * hw * i) / 6;
+    for (let j = -1; j <= 1; j++) {
+      const x = px + nx * u + tx * j, z = pz + nz * u + tz * j;
+      const h = groundHeight(x, z);
+      if (h > m) m = h;
+    }
+  }
+  return m;
 }
 
 // Embankment skirt: a graded slope from each road edge down to the terrain.
@@ -299,6 +310,167 @@ export function skirtGeometry(pts, w, lift, skirtW = 2.4) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// --- lane markings & median strips ----------------------------------------------
+// Paint and medians are thin flat strips riding a fixed lift ABOVE the road
+// ribbon plane (same constant-lift doctrine as the locked/player groups: no
+// jitter, no polygonOffset). They use the same junction trims as the ribbon,
+// and their materials are UNTEXTURED solid colors — any residual coplanar
+// overlap of same-color strips renders identical fragments, so it cannot
+// flicker (same argument as the world-affine UVs on textured ribbons).
+
+const MARK_LIFT = 0.08; // above the ribbon plane (matches the locked/player 8 cm separation)
+
+const MARK_MATS = {
+  white: new THREE.MeshLambertMaterial({ color: 0xeceadf }),
+  avenueMedian: new THREE.MeshLambertMaterial({ color: 0xb7b0a0 }),  // pale concrete
+  highwayMedian: new THREE.MeshLambertMaterial({ color: 0x74904f }), // graded grass
+};
+
+// Build all marking strips for one segment into a single BufferGeometry.
+// strips: [{ s0, s1, offset, w }] in arc-length space along the (trimmed)
+// segment polyline; offset is signed lateral shift, + = right of travel.
+function stripsToGeometry(strips, center, cum, yAt, yLift) {
+  const positions = [], uvs = [], indices = [];
+  let base = 0;
+  for (const st of strips) {
+    const n = Math.max(1, Math.ceil((st.s1 - st.s0) / 2));
+    const cols = [];
+    for (let k = 0; k <= n; k++) {
+      const s = st.s0 + ((st.s1 - st.s0) * k) / n;
+      const r = samplePath(center, cum, s);
+      cols.push({ x: r.x, z: r.z, nx: -r.tz, nz: r.tx, y: yAt(s) + yLift });
+    }
+    const hw = st.w / 2;
+    const vi = base;
+    for (let i = 0; i < cols.length; i++) {
+      const p = cols[i];
+      // column order matches ribbonGeometry (even = +normal side) so the
+      // triangle winding — verified up-facing there — stays up-facing here
+      const ax = p.x + p.nx * (st.offset + hw), az = p.z + p.nz * (st.offset + hw);
+      const bx = p.x + p.nx * (st.offset - hw), bz = p.z + p.nz * (st.offset - hw);
+      positions.push(ax, p.y, az, bx, p.y, bz);
+      uvs.push((ax + az) / 7, (ax - az) / 7, (bx + bz) / 7, (bx - bz) / 7);
+      if (i < cols.length - 1) {
+        const a = vi + i * 2;
+        indices.push(a, a + 2, a + 1, a + 2, a + 3, a + 1);
+      }
+    }
+    base += cols.length * 2;
+  }
+  if (!positions.length) return null;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// White paint (center dashes, lane dividers, edge lines) + median strip for a
+// road type. Returns { white: BufferGeometry|null, median: BufferGeometry|null }.
+export function markingGeometry(pts, def, lift) {
+  if (def.key === 'dirt') return { white: null, median: null };
+  const center = densifyPts(pts, 6);
+  if (center.length < 2) return { white: null, median: null };
+  const cum = pathCum(center);
+  const total = cum.at(-1);
+  const hw = roadWidth(def) / 2;
+  // per-vertex ribbon surface height (the crest), exactly like ribbonGeometry,
+  // so paint rides the same embankment plane the ribbon was built on
+  const ys = [];
+  for (let i = 0; i < center.length; i++) {
+    let dx, dz;
+    if (i === 0) { dx = center[1].x - center[0].x; dz = center[1].z - center[0].z; }
+    else if (i === center.length - 1) { dx = center[i].x - center[i - 1].x; dz = center[i].z - center[i - 1].z; }
+    else { dx = center[i + 1].x - center[i - 1].x; dz = center[i + 1].z - center[i - 1].z; }
+    const l = Math.hypot(dx, dz) || 1;
+    ys.push(roadSurfaceY(center[i].x, center[i].z, -dz / l, dx / l, hw));
+  }
+  const yAt = (s) => {
+    const t = Math.max(0, Math.min(total, s));
+    let lo = 0, hi = cum.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= t) lo = mid; else hi = mid; }
+    const f = (t - cum[lo]) / ((cum[hi] - cum[lo]) || 1);
+    return ys[lo] * (1 - f) + ys[hi] * f;
+  };
+
+  const strips = [];
+  const dash = (offset, w, dashLen, gap) => {
+    for (let s = 0; s < total - 0.4; s += dashLen + gap) {
+      const e = Math.min(s + dashLen, total);
+      if (e - s > 0.4) strips.push({ s0: s, s1: e, offset, w });
+    }
+  };
+  const solid = (offset, w) => { if (total > 0.4) strips.push({ s0: 0, s1: total, offset, w }); };
+
+  const laneEdge = def.median / 2 + def.lanesPerDir * def.laneW;
+  let medianStrip = null;
+  if (def.median > 0) {
+    // avenue/highway: a physical median instead of a painted center line
+    medianStrip = { s0: 0, s1: total, offset: 0, w: Math.max(def.median - 0.5, 0.6) };
+  } else {
+    dash(0, 0.28, 3, 3); // two-way center line
+  }
+  for (let li = 1; li < def.lanesPerDir; li++) {
+    const off = def.median / 2 + def.laneW * li;
+    const seg = def.key === 'highway' ? [6, 6] : [2.5, 2.5];
+    dash(off, 0.22, seg[0], seg[1]);
+    dash(-off, 0.22, seg[0], seg[1]);
+  }
+  solid(laneEdge + 0.15, 0.3);  // edge lines, inside the shoulder band
+  solid(-(laneEdge + 0.15), 0.3);
+
+  return {
+    white: stripsToGeometry(strips, center, cum, yAt, lift + MARK_LIFT),
+    median: medianStrip ? stripsToGeometry([medianStrip], center, cum, yAt, lift + MARK_LIFT) : null,
+  };
+}
+
+// --- junction pads ---------------------------------------------------------------
+// When an arm is trimmed back from a junction, its end is cut perpendicular to
+// its own tangent, but the through road's edge line runs along the through
+// road's own direction. Unless the two directions are perpendicular AND the
+// widths match, the cut leaves triangular grass wedges at the contact (clearly
+// visible at 45° junctions). The pad is a flat polygon at the node that covers
+// the whole junction pad area: fan from the node over every arm's cross-section
+// endpoints at their cut positions. Rendering-only (lane graph untouched).
+
+// Build pad geometry from the arm descriptions of one junction node.
+// arms: [{ nx, nz, hw, trim }] — arm direction AWAY from the node, road
+// halfwidth, trim distance along the arm from the node (0 = passes through).
+// lift: the pad plane's lift above groundHeight (max of the pieces' lifts).
+export function junctionPadGeometry(node, arms, lift) {
+  const pts = [];
+  for (const a of arms) {
+    const tx = a.nz, tz = -a.nx; // lateral to the arm
+    for (const s of [-a.hw, a.hw]) {
+      pts.push({
+        x: node.x + a.nx * a.trim + tx * s,
+        z: node.z + a.nz * a.trim + tz * s,
+      });
+    }
+  }
+  if (pts.length < 4) return null;
+  pts.sort((p, q) => Math.atan2(p.z - node.z, p.x - node.x) - Math.atan2(q.z - node.z, q.x - node.x));
+  const oy = Math.max(groundHeight(node.x, node.z), ...pts.map((p) => groundHeight(p.x, p.z))) + lift;
+  // vertex 0 = node (fan center), ring vertices 1..n around it
+  const positions = [node.x, oy, node.z];
+  const uvs = [(node.x + node.z) / 7, (node.x - node.z) / 7];
+  const indices = [];
+  for (let i = 0; i < pts.length; i++) {
+    positions.push(pts[i].x, oy, pts[i].z);
+    uvs.push((pts[i].x + pts[i].z) / 7, (pts[i].x - pts[i].z) / 7);
+    if (i > 0) indices.push(0, i, i + 1);
+  }
+  indices.push(0, pts.length, 1); // close the ring
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -422,6 +594,7 @@ export function rebuildRoads(scene, net) {
     const lift = seg.locked ? 0.32 : 0.24;
     const trimA = trimAtNode(net, seg, net.nodes.get(seg.a));
     const trimB = trimAtNode(net, seg, net.nodes.get(seg.b));
+    const trimmed = trimPolyline(seg.pts, trimA, trimB);
     // embankment slope: connects the road edge down to the terrain on both
     // sides (trimmed further so skirt bands stay clear of the continuous road)
     const skirt = new THREE.Mesh(
@@ -431,24 +604,69 @@ export function rebuildRoads(scene, net) {
     skirt.receiveShadow = true;
     group.add(skirt);
     const mesh = new THREE.Mesh(
-      ribbonGeometry(trimPolyline(seg.pts, trimA, trimB), roadWidth(def), lift),
+      ribbonGeometry(trimmed, roadWidth(def), lift),
       ribbonMaterial(seg.type, seg.locked)
     );
     mesh.receiveShadow = true;
     mesh.userData.segId = seg.id;
     group.add(mesh);
     segMeshes.set(seg.id, mesh);
+    // paint + median, trimmed with the ribbon so junction squares stay bare
+    const mark = markingGeometry(trimmed, def, lift);
+    if (mark.white) {
+      const m = new THREE.Mesh(mark.white, MARK_MATS.white);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    if (mark.median) {
+      const m = new THREE.Mesh(
+        mark.median,
+        seg.type === 'avenue' ? MARK_MATS.avenueMedian : MARK_MATS.highwayMedian
+      );
+      m.receiveShadow = true;
+      group.add(m);
+    }
+  }
+  // junction pads: fill the wedge gaps left where trimmed arms meet the
+  // through road's edge (perpendicular cuts vs oblique edge lines)
+  for (const node of net.nodes.values()) {
+    if (node.segs.size < 2) continue;
+    const arms = [];
+    let anyTrim = 0, anyLocked = false, widest = null, maxHw = 0, maxLift = 0;
+    for (const id of node.segs) {
+      const seg = net.segments.get(id);
+      if (!seg) continue;
+      const arm = pieceArm(seg, node);
+      if (!arm) continue;
+      const def = ROAD_TYPES[seg.type];
+      const hw = roadWidth(def) / 2;
+      const trim = trimAtNode(net, seg, node);
+      arms.push({ nx: arm.nx, nz: arm.nz, hw, trim });
+      if (trim > anyTrim) anyTrim = trim;
+      anyLocked = anyLocked || seg.locked;
+      if (hw > maxHw) { maxHw = hw; widest = seg.type; }
+      maxLift = Math.max(maxLift, seg.locked ? 0.32 : 0.24);
+    }
+    if (!anyTrim || !widest) continue;
+    const geo = junctionPadGeometry(node, arms, maxLift);
+    if (!geo) continue;
+    const pad = new THREE.Mesh(geo, ribbonMaterial(widest, anyLocked));
+    pad.receiveShadow = true;
+    group.add(pad);
   }
   scene.add(group);
   return { group, segMeshes };
 }
+
+// marking materials are module-level and shared across rebuilds — never dispose
+const SHARED_MATS = new Set(Object.values(MARK_MATS));
 
 export function disposeRoads(scene, built) {
   if (!built) return;
   scene.remove(built.group);
   built.group.traverse((o) => {
     if (o.geometry) o.geometry.dispose();
-    if (o.material) o.material.dispose(); // per-segment materials (skirtMat disposed repeatedly is fine)
+    if (o.material && !SHARED_MATS.has(o.material)) o.material.dispose(); // per-segment materials
   });
 }
 

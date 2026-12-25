@@ -8,7 +8,7 @@
 
 import {
   CELL, quantize, dist, segSegIntersect, projectPointSeg, projectPointPath,
-  pathCum, pathLength, smoothPath, offsetPath,
+  pathCum, pathLength, smoothPath, offsetPath, samplePath,
 } from './math2d.js';
 import { ROAD_TYPES, roadWidth, laneOffset } from '../data/roads.js';
 
@@ -390,9 +390,11 @@ export function commitPath(net, pts, type, costPaid) {
 
 // Validate a proposed path (polyline of x/z points, straight or curved).
 // Returns { ok: true, cost, length } or { ok: false, reason }.
-// Rules: min length, no collinear overlap with existing roads (unless an
-// endpoint lands on that road — continuation/absorb), locked roads must not
-// be crossed (proper crossings of unlocked roads are allowed: commit splits).
+// Rules: min length; no collinear overlap with existing roads (unless an
+// endpoint lands on that road — continuation/absorb); locked roads must not
+// be crossed (proper crossings of unlocked roads are allowed: commit splits);
+// the new ribbon must not run on top of / alongside an existing ribbon
+// (ribbon-overlap rule below).
 export function validatePath(net, pts, type) {
   const def = ROAD_TYPES[type];
   const length = pathLength(pts);
@@ -424,7 +426,77 @@ export function validatePath(net, pts, type) {
       }
     }
   }
+  const spacing = validateRibbonSpacing(net, pts, pathCum(pts), type);
+  if (!spacing.ok) return spacing;
   return { ok: true, cost, length };
+}
+
+// Ribbon-spacing rule: a new road's ribbon must never run on top of or
+// alongside an existing road's ribbon. Overlap between the two ribbons is
+// only legitimate as a short JUNCTION CONTACT:
+//  - at a proper crossing point (commit splits both into a junction), or
+//  - where a candidate ENDPOINT touches the road (T junction; a collinear
+//    touch is a continuation and gets absorbed by the commit logic).
+// Everything else — parallel ribbons closer than half their widths, a road
+// hugging alongside and diverging, shallow curve grazes — is rejected.
+// Contact spans longer than ~1.5 road widths can't be a junction on the 45°
+// lattice, so they are rejected too.
+function validateRibbonSpacing(net, pts, cum, type) {
+  const w1 = roadWidth(ROAD_TYPES[type]);
+  const L = cum.at(-1);
+  for (const seg of net.segments.values()) {
+    const w2 = roadWidth(ROAD_TYPES[seg.type]);
+    const thr = (w1 + w2) / 2 - 0.4;  // ribbon surfaces closer than this overlap
+    const cap = (w1 + w2) * 1.5;      // max junction-contact span along the path
+    // quick reject: segment's own bounding radius vs candidate bounding radius
+    // (cheap distance prune before the sampled test)
+    if (bboxDist(pts, seg.pts) > thr) continue;
+
+    // arc positions of proper crossings with this segment
+    const crossings = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const q = pathProperCross(pts[i], pts[i + 1], seg.pts[0], seg.pts.at(-1));
+      if (q) crossings.push(cum[i] + dist(pts[i].x, pts[i].z, q.x, q.z));
+    }
+    const ra = projectPointPath(pts[0], seg.pts);
+    const rb = projectPointPath(pts.at(-1), seg.pts);
+    const endTouch = ra.d < EPS || rb.d < EPS;
+    const collinear = overlapLen(pts[0], pts.at(-1), seg.pts[0], seg.pts.at(-1)) > 0.5;
+
+    // contiguous spans of samples whose ribbons would overlap
+    let runS = -1;
+    let reject = false;
+    const badRun = (s0, s1) => {
+      const span = s1 - s0 + 2; // +2: sample step slack
+      if (span < 1) return;     // grazing touch
+      const hasCross = crossings.some((c) => c >= s0 - 2.5 && c <= s1 + 2.5);
+      const touchesEnd = s0 <= 2.5 || s1 >= L - 2.5;
+      if (hasCross && span <= cap) return;                              // crossing junction
+      if (touchesEnd && endTouch && (span <= cap || collinear)) return; // T / continuation
+      reject = true;
+    };
+    for (let s = 0; s <= L + 0.01; s += 2) {
+      const ss = Math.min(s, L);
+      const p = samplePath(pts, cum, ss);
+      const overlapping = projectPointPath(p, seg.pts).d < thr;
+      if (overlapping && runS < 0) runS = ss;
+      else if (!overlapping && runS >= 0) { badRun(runS, ss); runS = -1; }
+    }
+    if (runS >= 0) badRun(runS, L);
+    if (reject) return { ok: false, reason: 'Overlaps an existing road' };
+  }
+  return { ok: true };
+}
+
+// min distance between the bounding boxes of two polylines (cheap prune)
+function bboxDist(a, b) {
+  let ax0 = Infinity, ax1 = -Infinity, az0 = Infinity, az1 = -Infinity;
+  for (const p of a) { ax0 = Math.min(ax0, p.x); ax1 = Math.max(ax1, p.x); az0 = Math.min(az0, p.z); az1 = Math.max(az1, p.z); }
+  let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
+  for (const p of b) { bx0 = Math.min(bx0, p.x); bx1 = Math.max(bx1, p.x); bz0 = Math.min(bz0, p.z); bz1 = Math.max(bz1, p.z); }
+  const dx = Math.max(0, Math.max(ax0 - bx1, bx0 - ax1));
+  const dz = Math.max(0, Math.max(az0 - bz1, bz0 - az1));
+  return Math.hypot(dx, dz);
 }
 
 // Validate a proposed straight segment between points a and b.

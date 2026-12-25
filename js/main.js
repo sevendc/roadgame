@@ -96,6 +96,7 @@ hud.setTool('street');
 // debug/testing handle (also used by test/browser.test.mjs)
 window.__game = {
   net,
+  scene,
   get graph() { return graph; },
   fleet,
   econ,

@@ -1,6 +1,15 @@
-// Build tools: road drawing (hybrid snap, straight or curved), bulldoze,
-// previews. Mouse-driven. M1.5: while dragging, the mouse wheel bends the
-// chord into a circular arc (wheel zoom is suspended for the duration).
+// Build tools: road drawing, bulldoze, previews. Mouse-driven.
+//
+// Drawing model (OpenLoco/Simutrans hybrid, see doc/research-road-systems.md §3):
+//  - Left-DRAG draws a single segment (unchanged classic flow).
+//  - Left-CLICK anchors a chain point; every further click commits a segment
+//    from the previous anchor and re-anchors there, so a whole multi-segment
+//    road is one continuous gesture. Esc ends the chain, Backspace undoes the
+//    last chained segment (full refund), clicking the anchor again ends it.
+//  - Mouse wheel while dragging or while a chain is active bends the pending
+//    chord into a circular arc (zoom is suspended for the duration).
+//  - A successful drag commit also re-anchors a chain at its end, so
+//    drag → click → click continues the same road.
 
 import * as THREE from 'three';
 import { CELL, dist, arcPoints, projectPointPath, segSegIntersect } from '../core/math2d.js';
@@ -36,6 +45,7 @@ const SNAP_DIST = 9;      // snap radius for nodes/segments/grid points
 const DIRS = 8;           // 45° direction snapping
 const MAX_BEND = 0.45;    // max bulge as a fraction of chord length
 const BEND_STEP = 6;      // meters of bulge per wheel notch
+const CLICK_PX = 8;       // screen-space threshold that separates a click from a drag
 
 export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange }) {
   const raycaster = new THREE.Raycaster();
@@ -53,11 +63,23 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   snapMarker.position.y = 0.15;
   snapMarker.visible = false;
   scene.add(snapMarker);
+  // chain anchor: filled disc so it reads differently from the hover snap ring
+  let anchorMarker = new THREE.Mesh(
+    new THREE.CircleGeometry(1.5, 24),
+    new THREE.MeshBasicMaterial({ color: 0x8ee6a1, transparent: true, opacity: 0.95, depthWrite: false })
+  );
+  anchorMarker.rotation.x = -Math.PI / 2;
+  anchorMarker.position.y = 0.15;
+  anchorMarker.visible = false;
+  scene.add(anchorMarker);
 
   let dragging = false;
   let startPt = null;
   let bend = 0;         // current curve bulge in meters (signed, right = +)
   let lastValid = null;
+  let pending = null;   // { sx, sy, snap } — left button down, drag-vs-click undecided
+  let chain = null;     // { anchor, tool, stack: [{ segId, cost, start }] } | null
+  let rightDown = null; // { x, y } — right button down, click-vs-pan undecided
 
   function groundPoint(e) {
     const rect = domElement.getBoundingClientRect();
@@ -134,55 +156,140 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     scene.add(preview);
   }
 
-  function onDown(e) {
-    if (e.button !== 0) return;
-    const tool = hud.tool;
-    if (tool === 'select') return;
-    const p = groundPoint(e);
-    if (!p) return;
-    if (tool === 'bulldoze') {
-      doze(p);
-      return;
-    }
-    const snap = snapPoint(p);
-    startPt = { x: snap.x, z: snap.z };
-    dragging = true;
-    bend = 0;
-    lastValid = null;
-    // the wheel now bends the road instead of zooming
-    getState().controls.enableZoom = false;
-    // keep receiving move/up events even if the cursor leaves the canvas
-    domElement.setPointerCapture?.(e.pointerId);
+  function setAnchorMarker(p) {
+    anchorMarker.position.set(p.x, 0.15, p.z);
+    anchorMarker.visible = true;
   }
 
-  // turn the constrained chord (possibly bent) into the polyline to build and
+  // --- chain state -------------------------------------------------------------
+
+  function setChain(anchor) {
+    chain = { anchor, tool: hud.tool, stack: chain ? chain.stack : [] };
+    setAnchorMarker(anchor);
+    // wheel now bends the pending segment instead of zooming
+    getState().controls.enableZoom = false;
+  }
+
+  function reAnchor(p) {
+    chain.anchor = { x: p.x, z: p.z };
+    setAnchorMarker(p);
+  }
+
+  function endChain() {
+    if (!chain) return;
+    chain = null;
+    anchorMarker.visible = false;
+    clearPreview();
+    getState().controls.enableZoom = true;
+  }
+
+  // right-click / Esc: back out of whatever build state is active
+  function cancelBuild() {
+    pending = null;
+    if (dragging) {
+      dragging = false;
+      clearPreview();
+      lastValid = null;
+    }
+    if (chain) endChain();
+    else getState().controls.enableZoom = true;
+  }
+
+  // --- path evaluation / commit -------------------------------------------------
+
+  // turn a constrained chord (possibly bent) into the polyline to build and
   // validate it; returns the last valid state or null
-  function evaluatePath(rawEnd) {
+  function evaluatePath(start, rawEnd, bendVal) {
     // snap the endpoint onto nearby nodes/segments so connections close cleanly
     const snap = snapPoint(rawEnd);
     const end = snap.d < SNAP_DIST ? { x: snap.x, z: snap.z } : rawEnd;
-    if (dist(startPt.x, startPt.z, end.x, end.z) < CELL * 0.4) { clearPreview(); return null; }
+    if (dist(start.x, start.z, end.x, end.z) < CELL * 0.4) { clearPreview(); return null; }
     let pts;
-    if (Math.abs(bend) >= 0.75) {
-      pts = arcPoints(startPt, end, bend) ?? [startPt, end];
+    if (Math.abs(bendVal) >= 0.75) {
+      pts = arcPoints(start, end, bendVal) ?? [start, end];
     } else {
       // resolve collinear meeting (trim overshoots into district roads)
-      const r = resolveConnection(getState().net, startPt, end);
+      const r = resolveConnection(getState().net, start, end);
       if (!r) { clearPreview(); return null; }
       pts = [r.a, r.b];
     }
     const v = validateAll(getState().net, pts, hud.tool, getState().buildings(), getState().districtRects());
     const affordable = v.ok && v.cost <= econ.budget;
     showPreview(pts, hud.tool, affordable);
-    return { pts, type: hud.tool, bend, v };
+    return { pts, type: hud.tool, bend: bendVal, v };
+  }
+
+  // validate + charge + commit an evaluated path. Returns the commitPath
+  // result on success, null otherwise.
+  function tryCommit(ev) {
+    if (!ev) return null;
+    if (!ev.v.ok) { hud.toast(ev.v.reason); return null; }
+    if (!charge(econ, ev.v.cost)) { hud.toast('Not enough budget'); return null; }
+    // auto-split at proper crossings: pre-split existing segments against the path
+    const res = commitPath(getState().net, ev.pts, ev.type, ev.v.cost);
+    if (res.error || !res.ids.length) {
+      refund(econ, ev.v.cost);
+      hud.toast(res.error ?? 'Could not place road');
+      return null;
+    }
+    onChange();
+    return res;
+  }
+
+  // --- input handlers ------------------------------------------------------------
+
+  function onDown(e) {
+    if (e.button === 2) {
+      // right button: remember position so a right-CLICK (not a pan drag)
+      // can cancel the pending/active build below
+      rightDown = { x: e.clientX, y: e.clientY };
+      return;
+    }
+    if (e.button !== 0) return;
+    const tool = hud.tool;
+    if (tool === 'select') { endChain(); return; }
+    if (tool === 'bulldoze') { endChain(); doze(groundPoint(e)); return; }
+    if (chain && chain.tool !== tool) endChain(); // switched road type → chain is stale
+    const p = groundPoint(e);
+    if (!p) return;
+    // don't commit to drag-or-click yet: a click advances/starts the chain,
+    // a drag past CLICK_PX starts a fresh segment from this point
+    pending = { sx: e.clientX, sy: e.clientY, snap: snapPoint(p) };
+    // keep receiving move/up events even if the cursor leaves the canvas
+    domElement.setPointerCapture?.(e.pointerId);
   }
 
   function onMove(e) {
     const p = groundPoint(e);
     if (!p) return;
-    if (!dragging) {
-      // idle snap indicator
-      const tool = hud.tool;
+    if (dragging) {
+      const raw = constrainEnd(startPt, p);
+      lastValid = evaluatePath(startPt, raw, bend);
+      return;
+    }
+    if (pending && (e.buttons === undefined || (e.buttons & 1))) {
+      // drag begins only once the pointer clearly moved — before that it might
+      // still be a chain click (OpenLoco's tool-down/tool-drag split)
+      if (Math.hypot(e.clientX - pending.sx, e.clientY - pending.sy) > CLICK_PX) {
+        startPt = pending.snap; // a drag always starts a fresh road at the down point
+        pending = null;
+        dragging = true;
+        bend = 0;
+        lastValid = null;
+        // the wheel now bends the road instead of zooming
+        getState().controls.enableZoom = false;
+        const raw = constrainEnd(startPt, p);
+        lastValid = evaluatePath(startPt, raw, bend);
+      }
+      return;
+    }
+    // idle: chain preview, or just the hover snap indicator
+    const tool = hud.tool;
+    if (chain && chain.tool === tool) {
+      const raw = constrainEnd(chain.anchor, p);
+      evaluatePath(chain.anchor, raw, bend); // preview only; commit happens on click
+    } else {
+      clearPreview();
       if (tool !== 'select' && tool !== 'bulldoze') {
         const snap = snapPoint(p);
         snapMarker.position.set(snap.x, 0.15, snap.z);
@@ -190,32 +297,59 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       } else {
         snapMarker.visible = false;
       }
-      return;
     }
-    const raw = constrainEnd(startPt, p);
-    lastValid = evaluatePath(raw);
   }
 
   function onUp(e) {
-    if (!dragging) return;
-    dragging = false;
-    getState().controls.enableZoom = true;
     domElement.releasePointerCapture?.(e.pointerId);
-    clearPreview();
-    if (!lastValid) return;
-    const { pts, type, v } = lastValid;
-    lastValid = null;
-    if (!v.ok) { hud.toast(v.reason); return; }
-    if (!charge(econ, v.cost)) { hud.toast('Not enough budget'); return; }
-
-    // auto-split at proper crossings: pre-split existing segments against the path
-    const res = commitPath(getState().net, pts, type, v.cost);
-    if (res.error || !res.ids.length) {
-      refund(econ, v.cost);
-      hud.toast(res.error ?? 'Could not place road');
+    if (e.button === 2) {
+      // right-click (no pan drag) cancels the build state: active drag,
+      // pending click, and any chain — Mini Motorways' "back out" gesture
+      const wasDown = rightDown;
+      rightDown = null;
+      if (wasDown && Math.hypot(e.clientX - wasDown.x, e.clientY - wasDown.y) < CLICK_PX) {
+        cancelBuild();
+      }
       return;
     }
-    onChange();
+    if (e.button !== 0) return;
+    if (dragging) {
+      dragging = false;
+      clearPreview();
+      const lv = lastValid;
+      lastValid = null;
+      const res = tryCommit(lv);
+      if (res) {
+        // the road continues: re-anchor (or start) a chain at the new endpoint
+        if (chain) reAnchor({ x: lv.pts.at(-1).x, z: lv.pts.at(-1).z });
+        else setChain({ x: lv.pts.at(-1).x, z: lv.pts.at(-1).z });
+      }
+      if (!chain) getState().controls.enableZoom = true;
+      return;
+    }
+    const pend = pending;
+    pending = null;
+    if (!pend) return;
+    const p = groundPoint(e);
+    if (!p) return;
+    const snap = snapPoint(p);
+    if (chain && chain.tool === hud.tool) {
+      if (dist(snap.x, snap.z, chain.anchor.x, chain.anchor.z) < 0.6) { endChain(); return; }
+      const raw = constrainEnd(chain.anchor, snap);
+      const ev = evaluatePath(chain.anchor, raw, bend);
+      clearPreview();
+      const start = chain.anchor;
+      const res = tryCommit(ev);
+      if (res) {
+        chain.stack.push({ ids: res.ids, cost: ev.v.cost, start });
+        reAnchor({ x: ev.pts.at(-1).x, z: ev.pts.at(-1).z });
+        bend = 0;
+      }
+    } else {
+      // first click starts a chain at the snapped point
+      setChain({ x: snap.x, z: snap.z });
+      hud.toast('Click to continue the road · Wheel bends · Esc finishes · Backspace undoes', false);
+    }
   }
 
   function doze(p) {
@@ -234,15 +368,50 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     onChange();
   }
 
-  // mouse wheel bends the road while dragging (zoom is suspended in onDown)
+  // mouse wheel bends the pending road (drag or chain) — zoom is suspended
   function onWheel(e) {
-    if (!dragging) return;
+    const start = dragging ? startPt : (chain ? chain.anchor : null);
+    if (!start) return;
     e.preventDefault();
-    const raw = constrainEnd(startPt, lastGround ?? startPt);
-    const L = Math.hypot(raw.x - startPt.x, raw.z - startPt.z);
+    const raw = constrainEnd(start, lastGround ?? start);
+    const L = Math.hypot(raw.x - start.x, raw.z - start.z);
     const maxBend = L * MAX_BEND;
     bend = Math.max(-maxBend, Math.min(maxBend, bend + (e.deltaY < 0 ? BEND_STEP : -BEND_STEP)));
-    lastValid = evaluatePath(raw);
+    const ev = evaluatePath(start, raw, bend);
+    if (dragging) lastValid = ev;
+  }
+
+  // keyboard: Esc ends the chain, Backspace undoes the last chained segment
+  const keyTarget = (typeof window !== 'undefined' && typeof window.addEventListener === 'function')
+    ? window : domElement;
+  keyTarget.addEventListener('keydown', (e) => {
+    if (!chain) return;
+    if (e.key === 'Escape') {
+      e.preventDefault?.();
+      endChain();
+    } else if (e.key === 'Backspace' || e.key === 'z' || e.key === 'Z') {
+      e.preventDefault?.();
+      chainUndo();
+    }
+  });
+
+  function chainUndo() {
+    const last = chain.stack.pop();
+    if (!last) { endChain(); return; }
+    const { net } = getState();
+    // the pieces may have been split further by later edits; remove what's left
+    for (const id of last.ids) {
+      const seg = net.segments.get(id);
+      if (seg && !seg.locked) removeSegment(net, id);
+    }
+    refund(econ, last.cost); // undo, not demolition — full refund
+    onChange();
+    reAnchor(last.start);
+    bend = 0;
+    if (lastGround) {
+      const raw = constrainEnd(chain.anchor, lastGround);
+      evaluatePath(chain.anchor, raw, bend);
+    }
   }
 
   // ground coords for the wheel update: reuse the last pointermove position
@@ -252,6 +421,8 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   domElement.addEventListener('pointermove', (e) => { lastGround = groundPoint(e); onMove(e); });
   domElement.addEventListener('pointerup', onUp);
   domElement.addEventListener('wheel', onWheel, { passive: false });
+  // right-click cancels the build tool — don't let the browser menu through
+  domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
   return {};
 }

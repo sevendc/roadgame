@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Static-web traffic simulator / road building game (three.js, plain JS)",
   "scripts": {
-    "test": "node test/smoke.mjs && node test/curve.test.mjs && node test/buildtool.test.mjs",
+    "test": "node test/smoke.mjs && node test/curve.test.mjs && node test/buildtool.test.mjs && node test/markings.test.mjs",
     "test:browser": "node test/browser.test.mjs",
     "start": "npx --yes serve ."
   },

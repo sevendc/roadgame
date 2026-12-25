@@ -445,6 +445,17 @@ enough for 300–800 active cars on a mid laptop.**
 ### 6.4 Intersections (automatic control)
 
 - Conflict-point based: compute the intersecting pairs of turning paths.
+- **Junction slot safeguards (2026-12-25):** a crossing slot (inEdge→outEdge
+  reservation) must never be held by a car that is not actually crossing, or it
+  serializes its whole start arm and deadlocks the queue behind it. Rules in
+  `traffic.js`: a slot is released when the holder stops before the box
+  (immediately if far from the line or exit space was lost, after 3 s queued at
+  the line), when it lands and its rear has not cleared the node within 4 s, and
+  after 8 s if it is ever stopped *inside* the box (landing spot stolen by
+  spillback — rare). A starvation guard gives a car that has stood at a stop
+  line 6 s an 8 s priority window over conflicting grants (windowed, single
+  holder per node), so an opposing platoon cannot freeze a side street — the
+  pre-fix symptom was cars standing parked at junctions indefinitely.
 - Controller selection, automatic per local topology:
   - Low traffic × low traffic → uncontrolled (priority-to-right).
   - Arterial crosses anything → traffic lights with adaptive cycle timers.

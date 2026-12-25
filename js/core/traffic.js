@@ -5,7 +5,8 @@
 // (inEdge → outEdge). A movement may join concurrently if it doesn't conflict
 // with any registered movement: same start arm, merge into the same exit edge,
 // or geometrically crossing connector paths. Cars also wait for exit-lane space
-// so they never block the box.
+// so they never block the box: grants re-check exit space until the car enters,
+// and a slot held by a car stopped inside the box times out and is released.
 
 import { VEHICLE_TYPES } from '../data/vehicles.js';
 import { ROAD_TYPES, laneOffset } from '../data/roads.js';
@@ -90,6 +91,25 @@ function exitSpaceOk(fleet, graph, toEdgeId, carLen) {
     }
   }
   return true;
+}
+
+// starvation guard: has some car earned a priority window at one of this
+// node's stop lines (waited 6+ s), and does its movement conflict with the
+// requested one? Only the longest-waiting waiter claims the node, so two
+// starved arms cannot refuse each other into a freeze.
+function starvedBy(fleet, graph, nodeKey, car, fromId, toId) {
+  let best = null;
+  for (const c of fleet.cars) {
+    if (c === car || c.mode !== 'lane' || c.crossNode) continue;
+    if (!((c.priorityUntil ?? 0) > fleet.simT)) continue;
+    const e = graph.edges.get(c.edgeId);
+    if (!e || e.to !== nodeKey) continue;
+    if (!best || c.lineWaitT > best.lineWaitT) best = c;
+  }
+  if (!best) return false;
+  const to = best.route[best.edgeIdx + 1];
+  if (!to) return false;
+  return movementsConflict(graph, graph.nodes.get(nodeKey), { from: best.edgeId, to }, { from: fromId, to: toId });
 }
 
 // --- spawning -----------------------------------------------------------------
@@ -260,7 +280,7 @@ function startTangent(pts) {
 // --- leader search ------------------------------------------------------------
 
 // find the leader (car ahead) across lane → connector → next lane chains
-function findLeader(fleet, car, graph) {
+export function findLeader(fleet, car, graph) {
   let gapBase = 0;
   const seq = [];
   if (car.mode === 'lane') {
@@ -271,13 +291,17 @@ function findLeader(fleet, car, graph) {
     for (let i = car.edgeIdx + 1; i < car.route.length && gapBase < SIM.LOOKAHEAD; i++) {
       const e2 = graph.edges.get(car.route[i]);
       if (!e2) break;
-      const conn = getConn(graph, car.edgeId, car.laneIdx, car.route[i], 0);
+      // the landing lane is chosen at transition time via pickLane; use the same
+      // choice for the immediate next edge so a crossing car sees the queue it
+      // will actually land in (not just lane 0)
+      const li = (i === car.edgeIdx + 1) ? pickLane(fleet, e2) : 0;
+      const conn = getConn(graph, car.edgeId, car.laneIdx, car.route[i], li);
       if (conn) { seq.push({ obj: conn, startS: null }); gapBase += conn.length; }
-      const lane2 = e2.lanes[0];
+      const lane2 = e2.lanes[li];
       seq.push({ obj: lane2, startS: null });
       gapBase += lane2.length;
-      // note: assumes the car will enter lane 0; the real lane is chosen at
-      // transition — the error is bounded by one lane offset and is acceptable.
+      // note: lanes beyond the next edge still assume lane 0; the error is
+      // bounded by one lane offset and is acceptable.
     }
   } else {
     seq.push({ obj: car.conn, startS: car.s });
@@ -415,7 +439,15 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
       if (!edge.lanes[car.laneIdx]) car.laneIdx = 0; // lane count changed (road upgraded)
       const lane = edge.lanes[car.laneIdx];
       // release the junction slot once we've passed through it (into a different edge)
-      if (car.crossNode && car.edgeId !== car.movFrom && car.s > 3) releaseCrossing(car);
+      if (car.crossNode && car.edgeId !== car.movFrom) {
+        if (car.s > 3) {
+          releaseCrossing(car);
+          // a landed car stuck in a queue just past the node must not hold the
+          // previous node's slot forever (it may never clear s = 3)
+        } else if (car.v < 0.3 && fleet.simT - (car.landedT ?? fleet.simT) > 4) {
+          releaseCrossing(car);
+        }
+      }
       if (car.s > lane.length) {
         const nextIdx = car.edgeIdx + 1;
         if (nextIdx >= car.route.length) {
@@ -439,13 +471,21 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
         if (landingBlocked(fleet, nextEdge.id, car.nextLaneIdx, landS, car.veh.length)) {
           car.s = car.conn.length; // hold at the connector end
           car.v = 0;
+          // last resort: a car stopped inside the box must not keep its crossing
+          // slot forever — release it so conflicting movements can drain the jam
+          if (car.crossNode) {
+            car.boxT = (car.boxT ?? 0) + dt;
+            if (car.boxT > 8) releaseCrossing(car);
+          }
         } else {
+          car.boxT = 0;
           car.mode = 'lane';
           car.edgeId = car.nextEdgeId;
           car.edgeIdx++;
           car.laneIdx = car.nextLaneIdx;
           car.s = landS;
           car.conn = null;
+          car.landedT = fleet.simT;
         }
       }
     }
@@ -493,6 +533,40 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
         if (car.crossNode && car.edgeId === car.movFrom && car.v < 0.3 && distToStop > 4) {
           releaseCrossing(car);
         }
+        // a granted car standing still before the box (queued behind other cars,
+        // or waiting for exit space) must lose its slot after a moment: the slot
+        // serializes the whole start arm, so a blocked holder deadlocks the
+        // queue behind it — the car in front can never be granted while it waits
+        if (car.crossNode && car.edgeId === car.movFrom) {
+          if (car.v < 0.3) {
+            car.slotWaitT = (car.slotWaitT ?? 0) + dt;
+            if (car.slotWaitT > 3) releaseCrossing(car);
+          } else {
+            car.slotWaitT = 0;
+          }
+        }
+        // a granted car that has not entered the box yet re-checks the exit edge:
+        // if the space was lost (queue spilled back over the landing spot), give
+        // the slot back and re-queue behind the stop line instead of blocking the box
+        if (car.crossNode && edge.type !== 'highway' &&
+            !exitSpaceOk(fleet, graph, car.route[car.edgeIdx + 1], car.veh.length)) {
+          releaseCrossing(car);
+        }
+        // fairness clock: time spent standing at this stop line. After 6 s a
+        // car earns an 8 s priority window over conflicting movements, then the
+        // clock restarts — an opposing platoon cannot starve a side street
+        // forever, and the node never fully freezes behind one waiting car.
+        if (!car.crossNode && car.v < 0.3 && distToStop < 5) {
+          car.lineWaitT = (car.lineWaitT ?? 0) + dt;
+          if (!car.priorityUntil && car.lineWaitT > 6) car.priorityUntil = fleet.simT + 8;
+          if (car.priorityUntil && fleet.simT > car.priorityUntil) {
+            car.priorityUntil = 0;
+            car.lineWaitT = 0;
+          }
+        } else {
+          car.lineWaitT = Math.max(0, (car.lineWaitT ?? 0) - dt * 2);
+          car.priorityUntil = 0;
+        }
         if (distToStop < reqDist) {
           if (!car.crossNode) {
             const nextEdgeId = car.route[car.edgeIdx + 1];
@@ -502,11 +576,16 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
             // granted immediately (ramp cars only join when no highway movement
             // is registered, i.e. they wait for a gap)
             const prio = edge.type === 'highway';
-            if (readyToCross && (prio || (canJoin(graph, node, movKey) && exitSpaceOk(fleet, graph, nextEdgeId, car.veh.length)))) {
+            // starvation guard: yield to a car with an active priority window
+            const yielding = !prio && starvedBy(fleet, graph, edge.to, car, edge.id, nextEdgeId);
+            if (readyToCross && !yielding && (prio || (canJoin(graph, node, movKey) && exitSpaceOk(fleet, graph, nextEdgeId, car.veh.length)))) {
               node.crossing.set(car.id, movKey);
               car.crossNode = node;
               car.movKey = movKey;
               car.movFrom = edge.id;
+              car.slotWaitT = 0;
+              car.lineWaitT = 0;
+              car.priorityUntil = 0;
             } else if (distToStop < gap) {
               gap = Math.max(distToStop, 0.05); // virtual stopped leader at the stop line
               dV = car.v;

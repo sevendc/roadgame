@@ -489,8 +489,26 @@ Key decisions:
   car state arrays. This also enables a future headless mode for testing.
 - **Determinism:** seeded RNG for demand spawns; same seed + same roads = same traffic
   (makes bug reports and tuning reproducible).
-- **Input:** mouse to build (click-drag along snapped path), wheel zoom, right-drag
-  pan, middle-drag orbit. Touch later.
+- **Input:** (updated 2026-12-25 for trackpad + touch) pointer-driven, one scheme for
+  mouse, trackpad and touch:
+  - Desktop mouse: left-drag builds (click-drag along snapped path) or click-click-click
+    chains; wheel zoom (suspended while drawing/chaining — wheel bends the arc);
+    right-drag orbit; middle-drag pan; Shift+left-drag pan (trackpad-friendly);
+    right-click cancels; Esc/Backspace end/undo the chain.
+  - Mac trackpad: two-finger scroll zooms; two-finger scroll while drawing/chaining
+    bends the road (deltas scaled by pixel distance, `BEND_STEP` per 100 px, per-event
+    clamp, so smooth scrolls bend gradually); Shift+drag pans (no middle button exists);
+    pinch (ctrl+wheel) zooms via OrbitControls.
+  - Touch: one finger orbits in Select mode, draws/taps-chains in build mode;
+    pinch = zoom + pan always; a second finger is NEVER a build action and a gesture
+    that ever had two fingers down never commits an anchor; while a one-finger drag
+    draws, two-finger camera gestures are suppressed (`touches.TWO = null`) so the road
+    tracks the drawing finger; zoom stays enabled on touch so pinch works mid-chain.
+    HUD Undo/Done buttons (visible while a road tool is active) stand in for
+    Backspace/Esc/right-click; hint text swaps per `matchMedia('(pointer: coarse)')`.
+  - OrbitControls mapping lives in `camera.js` (`mouseButtons` + `touches`,
+    `setBuildMode` also flips `touches.ONE`); touch-vs-build arbitration lives in
+    `buildtools.js`. Canvas CSS is `touch-action: none`; viewport meta blocks page zoom.
 
 ### Data flow per frame
 

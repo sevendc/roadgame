@@ -2,7 +2,7 @@
 // Simulates: select Street tool → pointerdown → drag → pointerup → road committed.
 import * as THREE from 'three';
 import { createBuildTools } from '../js/ui/buildtools.js';
-import { createNetwork } from '../js/core/roadgraph.js';
+import { createNetwork, addSegment, nearMissExtend, commitPath } from '../js/core/roadgraph.js';
 import { createEconomy } from '../js/core/economy.js';
 
 let failures = 0;
@@ -172,6 +172,52 @@ dispatch('pointermove', screenOf(10, 180));
 dispatch('pointerup', screenOf(10, 180));
 check('crossing street allowed', net.segments.size === rsBefore.segs + 3); // street split at junction + avenue split
 check('crossing charged street cost', econ.budget === rsBefore.budget - 480);
+
+// --- near-miss connect: stub ending one lattice cell short of a road ------------
+// Drags end on lattice points, so releasing a drag one cell short of a road it
+// was aimed at used to leave a dead stub with a grass gap and no junction.
+{
+  const n2 = createNetwork();
+  addSegment(n2, { pts: [{ x: 0, z: 0 }, { x: 90, z: 0 }], type: 'street', costPaid: 0 });
+  const round = (p) => ({ x: Math.round(p.x * 100) / 100, z: Math.round(p.z * 100) / 100 });
+  // perpendicular stub ends 10 m short → grows onto the road's centerline
+  const e1 = round(nearMissExtend(n2, { x: 30, z: -40 }, { x: 30, z: -10 }));
+  check('near-miss: perpendicular stub grows to centerline', e1.x === 30 && e1.z === 0);
+  // parallel road beside the stub end never steals it
+  const e2 = round(nearMissExtend(n2, { x: 20, z: -20 }, { x: 60, z: -20 }));
+  check('near-miss: parallel road does not steal the end', e2.x === 60 && e2.z === -20);
+  // 45° approach: one lattice cell short = ~14.1 m along the ray (still ≤ 1.5 cells)
+  const e3 = round(nearMissExtend(n2, { x: -4.1421, z: -24.1421 }, { x: 10, z: -10 }));
+  check('near-miss: 45° stub grows to centerline', e3.x === 20 && e3.z === 0);
+  // a road more than 1.5 cells ahead does not yank the end
+  const e4 = round(nearMissExtend(n2, { x: 60, z: -70 }, { x: 60, z: -40 }));
+  check('near-miss: far road leaves the end alone', e4.x === 60 && e4.z === -40);
+  // an end already touching the road is left as-is
+  const e5 = round(nearMissExtend(n2, { x: 30, z: -40 }, { x: 30, z: 0 }));
+  check('near-miss: touching end unchanged', e5.x === 30 && e5.z === 0);
+  // two-cell miss (20 m) also connects (cap 2.5 cells)
+  const e6 = round(nearMissExtend(n2, { x: 50, z: -60 }, { x: 50, z: -20 }));
+  check('near-miss: two-cell stub grows to centerline', e6.x === 50 && e6.z === 0);
+  // three-cell miss (30 m) reads as a deliberate stub and stays put
+  const e8 = round(nearMissExtend(n2, { x: 70, z: -90 }, { x: 70, z: -30 }));
+  check('near-miss: three-cell stub stays put', e8.x === 70 && e8.z === -30);
+  // start-side: same helper on the backward ray grows the start back onto a road
+  const e7 = round(nearMissExtend(n2, { x: 80, z: 30 }, { x: 80, z: 10 }));
+  check('near-miss: start side grows back to centerline', e7.x === 80 && e7.z === 0);
+}
+
+// pointer-flow: dragging a stub one cell short of the avenue now connects as a T
+hud.tool = 'street';
+{
+  const nmBefore = { segs: net.segments.size, budget: econ.budget };
+  dispatch('pointerdown', screenOf(30, 120));
+  dispatch('pointermove', screenOf(30, 140));
+  dispatch('pointerup', screenOf(30, 140)); // ends 10 m short of the avenue (z=150)
+  check('near-miss stub connects (+stub +avenue split)', net.segments.size === nmBefore.segs + 2);
+  check('near-miss stub charged 30 m street', econ.budget === nmBefore.budget - 240);
+  const node = [...net.nodes.values()].find((n) => n.x === 30 && n.z === 150);
+  check('near-miss T node formed with 3 arms', node && node.segs.size === 3);
+}
 
 if (failures) { console.error(`${failures} failure(s)`); process.exit(1); }
 console.log('\nBuild tool flow tests passed.');

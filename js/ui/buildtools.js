@@ -13,7 +13,7 @@
 
 import * as THREE from 'three';
 import { CELL, dist, arcPoints, projectPointPath, segSegIntersect } from '../core/math2d.js';
-import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, commitPath } from '../core/roadgraph.js';
+import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, nearMissExtend, commitPath } from '../core/roadgraph.js';
 import { isWater, height } from '../core/terrain.js';
 import { charge, refund } from '../core/economy.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
@@ -202,14 +202,24 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   function evaluatePath(start, rawEnd, bendVal) {
     // snap the endpoint onto nearby nodes/segments so connections close cleanly
     const snap = snapPoint(rawEnd);
-    const end = snap.d < SNAP_DIST ? { x: snap.x, z: snap.z } : rawEnd;
-    if (dist(start.x, start.z, end.x, end.z) < CELL * 0.4) { clearPreview(); return null; }
+    let end = snap.d < SNAP_DIST ? { x: snap.x, z: snap.z } : rawEnd;
+    const net = getState().net;
+    // near-miss connect at BOTH ends: a lattice-rounded end (or a free-hand
+    // start) up to ~2.5 cells short of a road it was aimed at grows onto that
+    // road's centerline, so every draw either crosses or T-connects — Mini
+    // Motorways' lesson that starting a draw is the hard problem. Parallel
+    // roads never cross the ray, so deliberate parallel builds stay put.
+    if (!snap.node && !snap.onSeg) end = nearMissExtend(net, start, end);
+    let sta = start;
+    const startSnap = snapPoint(start);
+    if (!startSnap.node && !startSnap.onSeg) sta = nearMissExtend(net, end, sta);
+    if (dist(sta.x, sta.z, end.x, end.z) < CELL * 0.4) { clearPreview(); return null; }
     let pts;
     if (Math.abs(bendVal) >= 0.75) {
-      pts = arcPoints(start, end, bendVal) ?? [start, end];
+      pts = arcPoints(sta, end, bendVal) ?? [sta, end];
     } else {
       // resolve collinear meeting (trim overshoots into district roads)
-      const r = resolveConnection(getState().net, start, end);
+      const r = resolveConnection(net, sta, end);
       if (!r) { clearPreview(); return null; }
       pts = [r.a, r.b];
     }

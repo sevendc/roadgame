@@ -12,9 +12,9 @@
 
 import { pickVehicleType, VEHICLE_TYPES } from '../data/vehicles.js';
 import { ROAD_TYPES, laneOffset } from '../data/roads.js';
-import { samplePath } from './math2d.js';
+import { samplePath, projectPointPath } from './math2d.js';
 import { findRoute } from './pathfinding.js';
-import { spawnCar, despawn, chooseEntryLane } from './traffic.js';
+import { spawnCar, despawn } from './traffic.js';
 
 const MAX_CARS = 350;      // hard cap for perf
 const MAX_WAITING = 60;    // cap on queued retry trips
@@ -129,6 +129,9 @@ export function demandTick(dem, net, graph, fleet, dt) {
 // rate). Unroutable choices are re-rolled after a short wait, so residents
 // keep doing ambient loops while their district is cut off. A chosen trip to a
 // portal marks the car as leaving (despawned on arrival by traffic.js).
+// Waking cars PULL OUT from their own parking spot (physical entry into the
+// lane they are parked beside) — the old teleport to the route start made
+// cars visibly vanish from the shoulder and pop up at the district anchor.
 function parkedPhase(dem, net, graph, fleet) {
   for (const car of fleet.cars) {
     if (car.mode !== 'parked' || fleet.simT < car.parkUntil) continue;
@@ -139,64 +142,74 @@ function parkedPhase(dem, net, graph, fleet) {
       const toKeys = net.anchors.get(r.to);
       if (!toKeys?.length) continue;
       const toKey = toKeys[(Math.random() * toKeys.length) | 0];
-      const route = findRoute(graph, car.veh, car.parkNode, toKey);
-      if (!route) continue;
-      const edge = graph.edges.get(route.edges[0]);
-      const laneIdx = chooseEntryLane(fleet, edge, car.veh.length);
-      if (laneIdx < 0) { car.parkUntil = fleet.simT + 1; placed = true; break; } // entry busy
-      car.mode = 'lane';
-      car.route = route.edges;
-      car.edgeIdx = 0;
-      car.edgeId = route.edges[0];
-      car.laneIdx = laneIdx;
-      car.s = 0.5;
-      car.v = Math.min(car.veh.maxSpeed, edge.speed) * 0.35;
-      car.spawnT = fleet.simT;
-      car.freeFlowTime = route.freeFlowTime;
-      car.originNode = car.parkNode;
-      car.destNode = toKey;
-      car.destDistrict = r.to;
-      car.exitTrip = dem.portals.has(r.to);
-      car.parkEdgeId = null;
-      car.parkRetries = 0;
-      const rr = samplePath(edge.lanes[laneIdx].pts, edge.lanes[laneIdx].cum, 0.5);
-      car.x = rr.x; car.z = rr.z; car.hx = rr.tx; car.hz = rr.tz;
-      placed = true;
-      break;
+      const res = pullOut(fleet, graph, car, toKey, {
+        destDistrict: r.to,
+        exitTrip: dem.portals.has(r.to),
+      });
+      if (res === 'busy') { car.parkUntil = fleet.simT + 1; placed = true; break; } // spot occupied, retry
+      if (res) { placed = true; break; }
     }
     if (!placed) {
       // no matching demand entries: fall back to driving home (keeps standalone
       // trafficStep behavior sane); otherwise re-roll after a short wait
       if (!options.length && car.returnDestNode && car.parkNode) {
-        const route = findRoute(graph, car.veh, car.parkNode, car.returnDestNode);
-        if (route) {
-          const edge = graph.edges.get(route.edges[0]);
-          const laneIdx = chooseEntryLane(fleet, edge, car.veh.length);
-          if (laneIdx >= 0) {
-            car.mode = 'lane';
-            car.route = route.edges;
-            car.edgeIdx = 0;
-            car.edgeId = route.edges[0];
-            car.laneIdx = laneIdx;
-            car.s = 0.5;
-            car.v = Math.min(car.veh.maxSpeed, edge.speed) * 0.35;
-            car.spawnT = fleet.simT;
-            car.freeFlowTime = route.freeFlowTime;
-            car.originNode = car.parkNode;
-            car.destNode = car.returnDestNode;
-            car.destDistrict = null; // unknown district → fall through next time
-            car.exitTrip = false;
-            car.parkEdgeId = null;
-            car.parkRetries = 0;
-            const rr = samplePath(edge.lanes[laneIdx].pts, edge.lanes[laneIdx].cum, 0.5);
-            car.x = rr.x; car.z = rr.z; car.hx = rr.tx; car.hz = rr.tz;
-            placed = true;
-          }
-        }
+        const res = pullOut(fleet, graph, car, car.returnDestNode, {
+          destDistrict: null,
+          exitTrip: false,
+        });
+        if (res === 'busy') { car.parkUntil = fleet.simT + 1; placed = true; }
+        else if (res) placed = true;
       }
       if (!placed) car.parkUntil = fleet.simT + 2; // re-roll soon
     }
   }
+}
+
+// Physical pull-out: enter the edge the car is parked beside, at its own arc
+// position, then drive on from that edge's end node. Returns 'busy' when the
+// lane spot right at the car is occupied, true when the car entered traffic,
+// null when the destination is unroutable from here.
+function pullOut(fleet, graph, car, toKey, opts) {
+  const pe = graph.edges.get(car.parkEdgeId);
+  const lane = pe?.lanes[0];
+  if (!pe || !lane) return null;
+  const pr = projectPointPath({ x: car.x, z: car.z }, lane.pts);
+  const s0 = Math.max(0.5, Math.min(pr.s, lane.length - 4));
+  // landing spot on the lane must be clear of other traffic
+  for (const c of fleet.cars) {
+    if (c.mode !== 'lane' || c.edgeId !== pe.id || c.laneIdx !== 0) continue;
+    if (Math.abs(c.s - s0) < (c.veh.length + car.veh.length) * 0.5 + 2.5) return 'busy';
+  }
+  // route onward from the end of the parked edge (or just this edge)
+  let route, tail;
+  if (pe.to === toKey) {
+    route = [pe.id];
+    tail = (lane.length - s0) / Math.min(pe.speed, car.veh.maxSpeed);
+  } else {
+    const r2 = findRoute(graph, car.veh, pe.to, toKey);
+    if (!r2) return null;
+    route = [pe.id, ...r2.edges];
+    tail = (lane.length - s0) / Math.min(pe.speed, car.veh.maxSpeed) + r2.freeFlowTime;
+  }
+  car.mode = 'lane';
+  car.route = route;
+  car.edgeIdx = 0;
+  car.edgeId = pe.id;
+  car.laneIdx = 0;
+  car.s = s0;
+  car.v = 1.5; // pull away gently from the shoulder
+  car.spawnT = fleet.simT;
+  car.freeFlowTime = tail;
+  car.originNode = pe.from;
+  car.destNode = toKey;
+  car.destDistrict = opts.destDistrict;
+  car.exitTrip = opts.exitTrip;
+  car.parkEdgeId = null;
+  car.parkRetries = 0;
+  // slide from the shoulder onto the lane at the same arc position — no jump
+  const rr = samplePath(lane.pts, lane.cum, s0);
+  car.x = rr.x; car.z = rr.z; car.hx = rr.tx; car.hz = rr.tz;
+  return true;
 }
 
 function weightedPick(options) {

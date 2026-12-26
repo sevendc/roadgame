@@ -697,6 +697,11 @@ Key decisions:
     tracks the drawing finger; zoom stays enabled on touch so pinch works mid-chain.
     HUD Undo/Done buttons (visible while a road tool is active) stand in for
     Backspace/Esc/right-click; hint text swaps per `matchMedia('(pointer: coarse)')`.
+  - Keyboard: WASD / arrow keys pan the camera along the ground plane in the
+    view direction; Q/E orbit around the target; R/F raise/lower the camera
+    (polar angle, same min/max clamps as the mouse). Pan speed scales with the
+    orbit distance so it stays usable at every zoom level. Implemented in
+    `camera.js`, polled per frame via `update(dt)`.
   - OrbitControls mapping lives in `camera.js` (`mouseButtons` + `touches`,
     `setBuildMode` also flips `touches.ONE`); touch-vs-build arbitration lives in
     `buildtools.js`. Canvas CSS is `touch-action: none`; viewport meta blocks page zoom.

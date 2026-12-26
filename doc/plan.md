@@ -615,6 +615,10 @@ traffic state → citymesh/vehicles (interpolated every frame)
   commercial = teal, shopping = magenta/purple).
 - Cars = tiny boxes with windshield accent; type readable by silhouette/length.
 - Light fog + slight color shift for time-of-day (the in-game clock affects sun angle).
+- Contact shading via a screen-space ambient-occlusion postpass (N8AO + SMAA in
+  `main.js`, decisions in [art-pipeline.md](art-pipeline.md)) — chose the postpass
+  over baked vertex AO so the z-fighting doctrine (§road dressing rev.3) and the
+  instanced-pool architecture stay untouched.
 
 ---
 

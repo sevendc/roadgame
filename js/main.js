@@ -2,6 +2,9 @@
 // demand, rendering and build tools together. See doc/plan.md §9.
 
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { N8AOPass } from 'n8ao';
 import { createCamera } from './render/camera.js';
 import { createCityScene, rebuildRoads, disposeRoads, createTrees, createBuildings } from './render/citymesh.js';
 import { createVehicleRenderer } from './render/vehicles.js';
@@ -59,6 +62,25 @@ const cam = createCamera(renderer.domElement);
 // layer 1 holds the ground grid: main camera sees it, water reflection doesn't
 cam.camera.layers.enable(1);
 
+// --- ambient occlusion (screen-space N8AO pass, doc/art-pipeline.md) ---------
+// N8AO replaces the plain render call: it draws the scene into its own target,
+// computes AO from depth and composites. MSAA doesn't survive the offscreen
+// beauty target, so an SMAA pass afterwards keeps the current antialiased look.
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(renderer.getPixelRatio());
+composer.setSize(window.innerWidth, window.innerHeight);
+const aoPass = new N8AOPass(scene, cam.camera, window.innerWidth, window.innerHeight);
+aoPass.setQualityMode('Medium'); // 16 AO samples + denoise, temporally stable
+aoPass.configuration.aoRadius = 4.5; // world metres: car/house contact scale on a 10 m grid
+aoPass.configuration.distanceFalloff = 1.0;
+aoPass.configuration.intensity = 4.0; // grounded contacts, still soft (README: 5 = heavy)
+// every transparent object here (water, zone overlay, bubbles) has depthWrite
+// disabled, so skip N8AO's extra transparency pass and its extra scene renders
+aoPass.configuration.transparencyAware = false;
+// gammaCorrection stays on (no OutputPass behind it); tone mapping stays default
+composer.addPass(aoPass);
+composer.addPass(new SMAAPass(window.innerWidth * renderer.getPixelRatio(), window.innerHeight * renderer.getPixelRatio()));
+
 const hud = createHUD((tool) => {
   // building tools take over the left mouse button from the camera
   cam.setBuildMode(tool !== 'select' && tool !== 'bulldoze');
@@ -107,6 +129,8 @@ window.__game = {
   camera: cam.camera,
   controls: cam.controls,
   cityFx,
+  aoPass, // screen-space AO; tune via e.g. __game.aoPass.configuration.intensity
+  composer,
   THREE,
   build,
   worldToScreen(x, z) {
@@ -153,7 +177,7 @@ function frame() {
     });
   }
 
-  renderer.render(scene, cam.camera);
+  composer.render();
   requestAnimationFrame(frame);
 }
 
@@ -168,6 +192,7 @@ function stepSim(dt) {
 
 window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
   cam.resize(window.innerWidth, window.innerHeight);
 });
 

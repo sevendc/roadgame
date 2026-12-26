@@ -1,6 +1,6 @@
 # Art Pipeline
 
-How the game's visuals are produced. Status: **v1 in place** · Last updated: 2026-12-21
+How the game's visuals are produced. Status: **v1 in place** · Last updated: 2026-12-26
 
 ## Direction
 
@@ -60,9 +60,31 @@ Regenerate with `node scripts/gen-textures.mjs --force`.
    (the dirt texture's failure mode), either boost `contrast` in the script or switch
    the consumer to mirrored-repeat tiling of the raw output like the gravel texture.
 
+## Ambient occlusion (screen-space N8AO, Dec 2026)
+
+Contact shading comes from a screen-space AO postpass, not baked data:
+
+- `js/main.js` wires an `EffectComposer` with `N8AOPass` (from the `n8ao` package via
+  the importmap in `index.html`, pinned to 2.1.2 alongside `postprocessing@6.36.7`
+  which it needs resolvable) followed by `SMAAPass`. N8AO renders the scene into its
+  own offscreen target, so hardware MSAA no longer applies — SMAA restores the
+  antialiased look.
+- Tuning lives in `main.js` (`aoRadius` 4 m to match car/house contact scale on the
+  10 m grid, `intensity` 2.5 for a soft flat-style look) and is exposed at runtime as
+  `window.__game.aoPass.configuration` for live tweaking. Quality mode: `Medium`.
+- `transparencyAware` is off: every transparent object (water, zone overlay, speech
+  bubbles) already has `depthWrite: false`, so they contribute no occlusion and we
+  skip N8AO's extra alpha render pass — which would otherwise re-run the water
+  mirror pass an extra time per frame.
+- No geometry, material, or depth settings were touched: the z-fighting doctrine
+  (geometric trim + world-affine UVs + constant lift, doc/plan.md rev.3) is untouched.
+- Renderer tone mapping stays `NoToneMapping`; N8AO's own `gammaCorrection` provides
+  the final sRGB encode (there is no `OutputPass` behind it). Keep it that way if you
+  add passes later, or set `aoPass.configuration.gammaCorrection = false` and move
+  encoding into an `OutputPass`.
+
 ## Future ideas (not started)
 
 - Vertex-color blending between grass/dirt near roads (soft shoulders)
 - Snow-cap variant of cliff for far peaks
 - Night-time emissive windows on buildings
-- Baked ambient-occlusion for district blocks

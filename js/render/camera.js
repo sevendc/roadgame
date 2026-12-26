@@ -9,6 +9,10 @@
 //                    two-finger scroll while drawing/chaining bends the road
 //  - touch screens:  one-finger drag orbits (Select mode) or draws (build mode) ·
 //                    pinch = zoom + pan · pinch never draws
+//  - keyboard:       WASD / arrow keys pan the camera in the view direction
+//                    (ground plane) · Q/E orbit around the target · R/F raise
+//                    and lower the camera (polar angle) · speed scales with
+//                    the zoom distance
 // In build mode the left mouse button and one-finger touch are handed to the
 // build tools; two-finger pinch stays with the camera so it can still be moved.
 
@@ -64,6 +68,80 @@ export function createCamera(domElement) {
   const onContextMenu = (e) => e.preventDefault();
   domElement.addEventListener('contextmenu', onContextMenu);
 
+  // --- keyboard controls: WASD/arrows + Q/E + R/F ----------------------------
+  // Pans the whole rig (camera + orbit target) along the ground plane, so the
+  // current orbit angle/zoom is preserved — same effect as middle-drag pan.
+  // Q/E orbit around the target and R/F change the polar angle (camera
+  // height), written through OrbitControls' spherical coordinates so the
+  // clamps in min/maxPolarAngle stay in force. Keys are polled each frame in
+  // update(dt) rather than moved on keydown, so motion is frame-rate
+  // independent and smooth across held keys.
+  const keys = new Set();
+  const KEY_CODES = new Set([
+    'KeyW', 'KeyA', 'KeyS', 'KeyD',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    'KeyQ', 'KeyE', 'KeyR', 'KeyF',
+  ]);
+  window.addEventListener('keydown', (e) => {
+    if (!KEY_CODES.has(e.code)) return;
+    // don't steal keys while typing in a text field
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    keys.add(e.code);
+    e.preventDefault(); // arrows scroll the page otherwise
+  });
+  window.addEventListener('keyup', (e) => { keys.delete(e.code); });
+  window.addEventListener('blur', () => keys.clear());
+
+  const fwd = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const pan = new THREE.Vector3();
+  const offset = new THREE.Vector3();
+  const sph = new THREE.Spherical();
+
+  const ROT_SPEED = 1.6;  // rad/s around the orbit target
+  const TILT_SPEED = 1.1; // rad/s change in camera height (polar angle)
+
+  function keysStep(dt) {
+    // orbit (Q/E) and height (R/F) via spherical coords around the target
+    const rotate = (keys.has('KeyQ') ? 1 : 0) - (keys.has('KeyE') ? 1 : 0);
+    const tilt = (keys.has('KeyR') ? 1 : 0) - (keys.has('KeyF') ? 1 : 0);
+    if (rotate || tilt) {
+      offset.subVectors(camera.position, controls.target);
+      sph.setFromVector3(offset);
+      sph.theta += rotate * ROT_SPEED * dt;
+      // clamp against the same horizon/directly-overhead limits as the mouse
+      sph.phi = THREE.MathUtils.clamp(
+        sph.phi - tilt * TILT_SPEED * dt,
+        controls.minPolarAngle, controls.maxPolarAngle,
+      );
+      offset.setFromSpherical(sph);
+      camera.position.copy(controls.target).add(offset);
+      camera.lookAt(controls.target);
+    }
+
+    // pan (WASD/arrows) along the ground plane
+    if (keys.size === 0) return;
+    const f = ((keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0) -
+              ((keys.has('KeyS') || keys.has('ArrowDown')) ? 1 : 0);
+    const s = ((keys.has('KeyD') || keys.has('ArrowRight')) ? 1 : 0) -
+              ((keys.has('KeyA') || keys.has('ArrowLeft')) ? 1 : 0);
+    if (!f && !s) return;
+    camera.getWorldDirection(fwd);
+    fwd.y = 0; // pan along the ground, don't dive into/pull out of it
+    if (fwd.lengthSq() < 1e-8) fwd.set(0, 0, -1); // fully top-down fallback
+    fwd.normalize();
+    right.crossVectors(fwd, camera.up).normalize(); // screen-right on the ground
+    pan.copy(fwd).multiplyScalar(f).addScaledVector(right, s);
+    if (pan.lengthSq() === 0) return;
+    pan.normalize();
+    // scale with the zoom distance so panning feels the same at any zoom level
+    const speed = Math.min(Math.max(camera.position.distanceTo(controls.target) * 0.7, 40), 1500);
+    pan.multiplyScalar(speed * dt);
+    camera.position.add(pan);
+    controls.target.add(pan);
+  }
+
   return {
     camera,
     controls,
@@ -75,7 +153,11 @@ export function createCamera(domElement) {
       controls.mouseButtons.LEFT = leftDefault();
       controls.touches.ONE = active ? null : THREE.TOUCH.ROTATE;
     },
-    update() { controls.update(); },
+    // dt (seconds) drives keyboard panning; optional because callers may not
+    update(dt = 0) {
+      keysStep(dt);
+      controls.update();
+    },
     resize(w, h) {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();

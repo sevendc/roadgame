@@ -161,7 +161,7 @@ function frame() {
 
   vehicles.sync(fleet, dem.waitingCars);
   bubbles.sync(fleet, dem.waitingCars, fleet.simT);
-  cam.update();
+  cam.update(dt);
   cityFx.update(dt);
 
   hudT += dt;

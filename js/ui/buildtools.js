@@ -27,7 +27,7 @@ import { validatePath, addSegment, removeSegment, splitSegment, resolveConnectio
 import { isWater, height } from '../core/terrain.js';
 import { charge, refund } from '../core/economy.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
-import { ribbonGeometry } from '../render/citymesh.js';
+import { ribbonGeometry, ROUGH_AMP } from '../render/citymesh.js';
 
 // full build validation: topology + terrain + buildings + district interiors.
 // pts is the polyline to build (2 points = straight, more = curve samples).
@@ -195,7 +195,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
 
   function showPreview(pts, type, affordable) {
     clearPreview();
-    const geo = ribbonGeometry(pts, roadWidth(ROAD_TYPES[type]), 0.3);
+    const geo = ribbonGeometry(pts, roadWidth(ROAD_TYPES[type]), 0.3, 7, type === 'dirt' ? ROUGH_AMP : 0);
     previewMat.color.setHex(affordable ? 0x7fd0ff : 0xff5a4f);
     preview = new THREE.Mesh(geo, previewMat);
     scene.add(preview);

@@ -20,7 +20,8 @@ image and crossfading the seam cross (28% falloff) — see `scripts/gen-textures
 |-------------------|------------------------|------|
 | `assets/textures/grass.png`   | terrain ground   | flat muted sage green, soft mottling |
 | `assets/textures/asphalt.png` | street/avenue/highway ribbons | dark charcoal, faint wear |
-| `assets/textures/dirt.png`    | dirt road ribbons | dry light-brown gravel |
+| `assets/textures/dirt.png`    | (unused — kept for reference) | dry light-brown dirt; superseded by gravel (blend bands killed its grain) |
+| `assets/textures/gravel.png`  | dirt road ribbons + embankment skirts | muted tan gritty gravel; raw output, contrast-boosted 1.9×, mirrored-repeat tiling. Dirt-road edges are **wobbled** (deterministic world-position noise in `citymesh.js`, fading to straight within 6 m of junction cuts) and **alpha-feathered** (~1.2 m fade band, shader-injected) so the gravel dissolves into the graded shoulder instead of ending on a line |
 | `assets/textures/water.png`   | (unused — kept for reference) | calm teal, soft ripple bands; superseded by shader water |
 | `assets/textures/cliff.png`   | background mountains | gray-blue faceted rock |
 | `assets/textures/facade.png`  | 3D building bodies | near-white plaster, faint paneling |
@@ -50,11 +51,14 @@ Regenerate with `node scripts/gen-textures.mjs --force`.
 
 ## Adding a new texture
 
-1. Add an entry to `TEXTURES` in `scripts/gen-textures.mjs` (prompt + name).
+1. Add an entry to `TEXTURES` in `scripts/gen-textures.mjs` (prompt + name; optional
+   `negative` override, `contrast` boost, or `mirror` for raw + MirroredRepeatWrapping).
 2. Run `node scripts/gen-textures.mjs`.
 3. Load it in `js/render/citymesh.js` (`loadTexture` helper handles wrapping/color space).
 4. Keep contrast LOW — if a texture reads as "noisy" from the default camera, regenerate
-   with a stronger "very low contrast" prompt.
+   with a stronger "very low contrast" prompt. If it instead reads as a flat color
+   (the dirt texture's failure mode), either boost `contrast` in the script or switch
+   the consumer to mirrored-repeat tiling of the raw output like the gravel texture.
 
 ## Future ideas (not started)
 

@@ -28,6 +28,13 @@ const TEXTURES = [
     prompt: 'flat matte dry light brown packed dirt ground texture, smooth even surface with faint soft tonal patches, very low contrast, no stones, no pebbles, no cracks, uniform lighting, flat top-down orthographic view, clean minimal stylized game art',
   },
   {
+    name: 'gravel',
+    prompt: 'flat matte compacted gravel road surface texture, fine evenly spread gritty speckle grain, muted tan and light brown tones, soft irregular tonal patches, no distinct individual pebbles, uniform lighting, flat top-down orthographic view, clean minimal stylized game art',
+    contrast: 1.9, // raw output is nearly flat — boost grain so it survives the 7 m road tiling
+    mirror: true, // use MirroredRepeatWrapping on the raw output (blend bands killed the grain)
+    negative: 'photo, photorealistic, high contrast, harsh shadows, text, watermark, letters, people, vehicles, buildings, large stones, boulders, cracks, shattered, glass shards, relief bumps, 3d depth, border, frame, vignette, blurry, seams, tiling artifacts',
+  },
+  {
     name: 'water',
     prompt: 'flat stylized calm water surface texture, almost uniform muted teal blue-green color, extremely subtle soft tonal shifts, very low contrast, no visible wave lines, no ripples, no patterns, uniform lighting, flat top-down orthographic view, clean minimal stylized game art',
   },
@@ -82,7 +89,7 @@ function buildWorkflow(tex, seed) {
   return {
     '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: CKPT } },
     '2': { class_type: 'CLIPTextEncode', inputs: { text: tex.prompt, clip: ['1', 1] } },
-    '3': { class_type: 'CLIPTextEncode', inputs: { text: NEGATIVE, clip: ['1', 1] } },
+    '3': { class_type: 'CLIPTextEncode', inputs: { text: tex.negative ?? NEGATIVE, clip: ['1', 1] } },
     '4': { class_type: 'EmptySD3LatentImage', inputs: { width: SIZE, height: SIZE, batch_size: 1 } },
     '5': {
       class_type: 'KSampler', inputs: {
@@ -97,10 +104,25 @@ function buildWorkflow(tex, seed) {
 
 // --- seamless tiling: half-offset + seam crossfade ----------------------------
 
-function makeTileable(buf, blendFrac = 0.28) {
+function makeTileable(buf, blendFrac = 0.28, contrast = 1) {
   const png = PNG.sync.read(buf);
   const { width: W, height: H, data: src } = png;
   const out = Buffer.from(src);
+
+  // optional per-texture contrast: scale each channel's deviation from its own
+  // mean (keeps hue, boosts both value and chroma variation)
+  if (contrast !== 1) {
+    const sums = [0, 0, 0], n = W * H;
+    for (let i = 0; i < n; i++) {
+      sums[0] += src[i * 4]; sums[1] += src[i * 4 + 1]; sums[2] += src[i * 4 + 2];
+    }
+    const mean = sums.map((s) => s / n);
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < 3; c++) {
+        src[i * 4 + c] = Math.max(0, Math.min(255, Math.round(mean[c] + (src[i * 4 + c] - mean[c]) * contrast)));
+      }
+    }
+  }
 
   const smooth = (t) => t * t * (3 - 2 * t);
   // weight: 1 on the cross seams (x = 0 or y = 0 after offset), fading to 0 over blendFrac
@@ -146,7 +168,9 @@ for (const tex of TEXTURES) {
   const img = await waitForImage(promptId);
   const raw = await fetchImage(img);
   writeFileSync(`assets/textures/raw/${tex.name}.png`, raw);
-  const tiled = makeTileable(raw);
+  const tiled = tex.mirror
+    ? makeTileable(raw, 0, tex.contrast ?? 1) // mirrored wrap in three.js: no blend bands, just contrast
+    : makeTileable(raw, 0.28, tex.contrast ?? 1);
   writeFileSync(outPath, tiled);
   console.log(`ok (${(raw.length / 1024).toFixed(0)} KB raw)`);
 }

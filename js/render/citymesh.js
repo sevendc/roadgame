@@ -14,9 +14,9 @@ const terrainH = groundHeight;
 
 // --- helpers -----------------------------------------------------------------
 
-function loadTexture(file, repeatX = 1, repeatY = 1) {
+function loadTexture(file, repeatX = 1, repeatY = 1, mirrored = false) {
   const tex = new THREE.TextureLoader().load(`assets/textures/${file}`);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.wrapS = tex.wrapT = mirrored ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
@@ -176,51 +176,137 @@ function densifyPts(pts, step = 6) {
   return out;
 }
 
+// --- edge roughness (gravel roads) ----------------------------------------------
+// Dirt/gravel road edges wobble laterally so the road-to-grass boundary reads
+// as ragged gravel instead of a ruled line. The wobble is a deterministic 2D
+// value noise sampled from WORLD positions (same doctrine as the world-affine
+// UVs: pure function of position, so identical fragments stay identical), and
+// the skirt reuses the ribbon's own wobbled edge columns, so the two meshes
+// can never open a seam between them.
+
+const ROUGH_STEP = 2.4; // densify step for rough edges (smooth wobble silhouette)
+const ROUGH_FADE = 6;   // m: wobble fades to 0 this far from each ribbon end, so
+                        // every end (junction cut, node, free end) stays a clean
+                        // straight cross-section that meets pads/neighbors exactly
+export const ROUGH_AMP = 0.55; // m: max lateral edge displacement
+const EDGE_FEATHER = 1.2; // m: alpha-blended band beyond each gravel road edge
+const SKIRT_W = 2.4;      // m: embankment skirt width (feather drapes onto it)
+
+function ih32(n) {
+  n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+  n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+function vnoise2(x, z, seed) {
+  const ix = Math.floor(x), iz = Math.floor(z);
+  const fx = x - ix, fz = z - iz;
+  const sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+  const h = (i, j) => ih32(Math.imul(i, 0x8da6b343) ^ Math.imul(j, 0xd8163841) ^ seed);
+  const a = h(ix, iz), b = h(ix + 1, iz), c = h(ix, iz + 1), d = h(ix + 1, iz + 1);
+  return a + (b - a) * sx + (c - a) * sz + (a - b - c + d) * sx * sz;
+}
+// ±~1.4 combined wobble at two octaves (λ ≈ 5 m and 2.2 m), clamped to ±1
+function edgeWobble(x, z, seed) {
+  const v = (vnoise2(x / 5, z / 5, seed) - 0.5) * 2 + (vnoise2(x / 2.2, z / 2.2, seed ^ 0x9e37) - 0.5) * 0.9;
+  return Math.max(-1, Math.min(1, v));
+}
+
+// Shared per-segment ribbon data: densified rows with base edge positions,
+// crest heights and (rough mode) wobbled edge columns. ribbonGeometry and the
+// rough skirtGeometry both consume this so their shared edge matches exactly.
+function ribbonRows(pts, w, lift, rough = 0) {
+  const hw = w / 2;
+  const dpts = densifyPts(pts, rough > 0 ? ROUGH_STEP : 6);
+  const n = dpts.length;
+  const cum = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    cum[i] = cum[i - 1] + Math.hypot(dpts[i].x - dpts[i - 1].x, dpts[i].z - dpts[i - 1].z);
+  }
+  const total = cum[n - 1];
+  const rows = [];
+  for (let i = 0; i < n; i++) {
+    let dx, dz;
+    if (i === 0) { dx = dpts[1].x - dpts[0].x; dz = dpts[1].z - dpts[0].z; }
+    else if (i === n - 1) { dx = dpts[n - 1].x - dpts[n - 2].x; dz = dpts[n - 1].z - dpts[n - 2].z; }
+    else { dx = dpts[i + 1].x - dpts[i - 1].x; dz = dpts[i + 1].z - dpts[i - 1].z; }
+    const l = Math.hypot(dx, dz) || 1;
+    const nx = -dz / l, nz = dx / l;
+    const px = dpts[i].x, pz = dpts[i].z;
+    const env = rough > 0 ? Math.min(1, Math.min(cum[i], total - cum[i]) / ROUGH_FADE) : 0;
+    // each edge wobbles independently (meander + width variation); noise is
+    // sampled at the UNDISPLACED base edge position so ribbon and skirt agree
+    const jL = rough > 0 ? edgeWobble(px + nx * hw, pz + nz * hw, 0x51ed) * rough * env : 0;
+    const jR = rough > 0 ? edgeWobble(px - nx * hw, pz - nz * hw, 0x27d4) * rough * env : 0;
+    const y = roadSurfaceY(px, pz, nx, nz, hw) + lift;
+    rows.push({
+      px, pz, nx, nz, y, cum: cum[i],
+      lx: px + nx * (hw + jL), lz: pz + nz * (hw + jL), // +n edge, wobbled
+      rx: px - nx * (hw + jR), rz: pz - nz * (hw + jR), // −n edge, wobbled independently
+    });
+  }
+  return { rows, total, rough };
+}
+
 // Ribbon geometry along a polyline (x,z). Lifts vertices above the terrain and
 // adds WORLD-SPACE affine UVs (u = (x+z)/tile, v = (x−z)/tile at each vertex's
 // own position). World-pinned UVs matter: split ribbon pieces overlap in a
 // small square around every junction node, and with affine world UVs the
 // overlapping fragments of same-material roads sample identical texels — so
 // coplanar overlap can't z-fight visibly, no depth-bias hacks needed.
-// y = lift above ground.
-export function ribbonGeometry(pts, w, lift = 0.06, tileLen = 7) {
-  pts = densifyPts(pts, 6);
-  const n = pts.length;
-  const positions = new Float32Array(n * 2 * 3);
-  const uvs = new Float32Array(n * 2 * 2);
+// y = lift above ground. rough > 0 (gravel): 4 columns per row — the road edge
+// plus an alpha-feather band beyond it (see ribbonMaterial) — with a per-vertex
+// `aT` fade attribute (0 at the edge, 1 at the band's outer boundary).
+export function ribbonGeometry(pts, w, lift = 0.06, tileLen = 7, rough = 0) {
+  const { rows } = ribbonRows(pts, w, lift, rough);
+  const n = rows.length;
+  const cols = rough > 0 ? 4 : 2;
+  const positions = new Float32Array(n * cols * 3);
+  const uvs = new Float32Array(n * cols * 2);
+  const aT = rough > 0 ? new Float32Array(n * cols) : null;
   const indices = [];
   for (let i = 0; i < n; i++) {
-    let dx, dz;
-    if (i === 0) { dx = pts[1].x - pts[0].x; dz = pts[1].z - pts[0].z; }
-    else if (i === n - 1) { dx = pts[n - 1].x - pts[n - 2].x; dz = pts[n - 1].z - pts[n - 2].z; }
-    else { dx = pts[i + 1].x - pts[i - 1].x; dz = pts[i + 1].z - pts[i - 1].z; }
-    const l = Math.hypot(dx, dz) || 1;
-    const nx = -dz / l, nz = dx / l;
-    const hw = w / 2;
-    const px = pts[i].x, pz = pts[i].z;
-    // crest height: on a cross-slope the road rides on a small embankment —
-    // take the highest of the center and both edges so no edge buries itself
-    const y = roadSurfaceY(px, pz, nx, nz, hw) + lift;
-    const lx = px + nx * hw, lz = pz + nz * hw;
-    const rx = px - nx * hw, rz = pz - nz * hw;
-    positions[i * 6 + 0] = lx;
-    positions[i * 6 + 1] = y;
-    positions[i * 6 + 2] = lz;
-    positions[i * 6 + 3] = rx;
-    positions[i * 6 + 4] = y;
-    positions[i * 6 + 5] = rz;
-    // affine world-space UVs at each edge vertex's own position
-    uvs[i * 4 + 0] = (lx + lz) / tileLen; uvs[i * 4 + 1] = (lx - lz) / tileLen;
-    uvs[i * 4 + 2] = (rx + rz) / tileLen; uvs[i * 4 + 3] = (rx - rz) / tileLen;
+    const r = rows[i];
+    const set = (c, x, y, z, t) => {
+      positions[(i * cols + c) * 3 + 0] = x;
+      positions[(i * cols + c) * 3 + 1] = y;
+      positions[(i * cols + c) * 3 + 2] = z;
+      uvs[(i * cols + c) * 2 + 0] = (x + z) / tileLen;
+      uvs[(i * cols + c) * 2 + 1] = (x - z) / tileLen;
+      if (aT) aT[i * cols + c] = t;
+    };
+    if (rough > 0) {
+      // feather band width varies with noise (patchy fade), but the outer
+      // boundary always lands exactly at alpha 0 — no visible polygon edge.
+      // The band is draped onto the skirt slope (linear between the skirt's
+      // inner column at y−0.2 and its outer column at ground−0.12) so it never
+      // floats above the embankment at grazing angles.
+      const fL = EDGE_FEATHER * (0.8 + 0.35 * edgeWobble(r.lx + r.nx * EDGE_FEATHER, r.lz + r.nz * EDGE_FEATHER, 0x33c7));
+      const fR = EDGE_FEATHER * (0.8 + 0.35 * edgeWobble(r.rx - r.nx * EDGE_FEATHER, r.rz - r.nz * EDGE_FEATHER, 0x5f17));
+      const olx = r.lx + r.nx * fL, olz = r.lz + r.nz * fL;
+      const orx = r.rx - r.nx * fR, orz = r.rz - r.nz * fR;
+      const yOutL = (r.y - 0.2) + ((groundHeight(olx, olz) - 0.12) - (r.y - 0.2)) * (fL / SKIRT_W);
+      const yOutR = (r.y - 0.2) + ((groundHeight(orx, orz) - 0.12) - (r.y - 0.2)) * (fR / SKIRT_W);
+      set(0, olx, yOutL, olz, 1);
+      set(1, r.lx, r.y, r.lz, 0);
+      set(2, r.rx, r.y, r.rz, 0);
+      set(3, orx, yOutR, orz, 1);
+    } else {
+      set(0, r.lx, r.y, r.lz);
+      set(1, r.rx, r.y, r.rz);
+    }
     if (i < n - 1) {
-      const a = i * 2;
-      // winding chosen so face normals point UP (+y): (r_i, r_{i+1}, l_i), (l_i, r_{i+1}, l_{i+1})
-      indices.push(a, a + 2, a + 1, a + 2, a + 3, a + 1);
+      for (let c = 0; c < cols - 1; c++) {
+        const a = i * cols + c;
+        // same up-facing pattern as the 2-column ribbon, per strip (lateral
+        // column direction is consistently −n): (c_i, c_{i+1}, c+1_i), …
+        indices.push(a, a + cols, a + 1, a + cols, a + cols + 1, a + 1);
+      }
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  if (aT) geo.setAttribute('aT', new THREE.BufferAttribute(aT, 1));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -252,7 +338,57 @@ export function roadSurfaceY(px, pz, nx, nz, hw) {
 // exactly on the ground mesh surface — so the skirt always meets the terrain.
 // UVs are world-affine (same scheme as ribbonGeometry) so overlapping skirt
 // pieces of identically-oriented roads render identically.
-export function skirtGeometry(pts, w, lift, skirtW = 2.4) {
+// rough > 0 (gravel): the skirt is built from the RIBBON's own rows, so its
+// inner columns are the ribbon's wobbled edge itself (no seam possible), and
+// only the buried outer edge gets an independent wobble for a ragged
+// road-to-grass boundary. Rows within 3 m of the ribbon ends are dropped —
+// the old "trim 3 m extra" clearance to the junction pad, expressed in rows.
+export function skirtGeometry(pts, w, lift, skirtW = 2.4, rough = 0) {
+  if (rough > 0) {
+    const hw = w / 2;
+    const { rows, total } = ribbonRows(pts, w, lift, rough);
+    const kept = rows.filter((r) => r.cum >= 3 && total - r.cum >= 3);
+    const n = kept.length;
+    const cols = 4;
+    const positions = new Float32Array(Math.max(n, 2) * cols * 3);
+    const uvs = new Float32Array(Math.max(n, 2) * cols * 2);
+    const indices = [];
+    for (let i = 0; i < n; i++) {
+      const r = kept[i];
+      // outer edges wobble independently (noise at their own base positions);
+      // they are buried 12 cm below the terrain, so no end envelope is needed
+      const oR = edgeWobble(r.px - r.nx * (hw + skirtW), r.pz - r.nz * (hw + skirtW), 0x1d3b) * rough * 0.8;
+      const oL = edgeWobble(r.px + r.nx * (hw + skirtW), r.pz + r.nz * (hw + skirtW), 0x7ab1) * rough * 0.8;
+      const set = (c, x, y, z) => {
+        positions[(i * cols + c) * 3 + 0] = x;
+        positions[(i * cols + c) * 3 + 1] = y;
+        positions[(i * cols + c) * 3 + 2] = z;
+        uvs[(i * cols + c) * 2 + 0] = (x + z) / 7;
+        uvs[(i * cols + c) * 2 + 1] = (x - z) / 7;
+      };
+      // column layout identical to straight mode: [outer −n, inner −n, inner +n, outer +n];
+      // inner columns ARE the ribbon's wobbled edges, 20 cm below its plane
+      const ronx = r.px - r.nx * (hw + skirtW + oR), ronz = r.pz - r.nz * (hw + skirtW + oR);
+      set(0, ronx, groundHeight(ronx, ronz) - 0.12, ronz);
+      set(1, r.rx, r.y - 0.2, r.rz);
+      set(2, r.lx, r.y - 0.2, r.lz);
+      const ropx = r.px + r.nx * (hw + skirtW + oL), ropz = r.pz + r.nz * (hw + skirtW + oL);
+      set(3, ropx, groundHeight(ropx, ropz) - 0.12, ropz);
+      if (i < n - 1) {
+        for (let c = 0; c < cols - 1; c++) {
+          const a = i * cols + c;
+          const b = (i + 1) * cols + c;
+          indices.push(a, b, a + 1, b, b + 1, a + 1);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
   pts = densifyPts(pts, 6);
   const n = pts.length;
   const cols = 4;
@@ -468,14 +604,17 @@ export function junctionPadGeometry(node, arms, lift) {
 }
 
 const roadTex = {
-  dirt: () => 'dirt.png',
+  // gravel: raw output + MirroredRepeatWrapping (mirror-tiled like the terrain
+  // grass) — the blend-band crossfade of the normal pipeline averages the
+  // gravel grain away, leaving a flat color
+  dirt: () => 'gravel.png',
   street: () => 'asphalt.png',
   avenue: () => 'asphalt.png',
   highway: () => 'asphalt.png',
 };
 const TEX = new Map();
 function texFor(type) {
-  if (!TEX.has(type)) TEX.set(type, loadTexture(roadTex[type](), 1, 1));
+  if (!TEX.has(type)) TEX.set(type, loadTexture(roadTex[type](), 1, 1, type === 'dirt'));
   return TEX.get(type);
 }
 
@@ -487,12 +626,34 @@ function texFor(type) {
 // distance, and a polygonOffset bias was tried before that (occludes cars at
 // grazing angles). Constant lift per group only: locked roads ride above player
 // roads so locked/player seams resolve deterministically up to max zoom.
-function ribbonMaterial(type, locked) {
-  const mat = new THREE.MeshLambertMaterial({ map: texFor(type), side: THREE.DoubleSide });
+function ribbonMaterial(type, locked, rough = 0) {
+  const alpha = rough > 0;
+  const mat = new THREE.MeshLambertMaterial({
+    map: texFor(type),
+    side: THREE.DoubleSide,
+    ...(alpha ? { transparent: true } : {}),
+  });
   // the asphalt texture is very dark — brighten with an over-unity tint so the
   // texture detail stays visible from the default camera
   const base = type === 'dirt' ? new THREE.Color(1.35, 1.25, 1.05) : new THREE.Color(2.0, 2.05, 2.1);
   mat.color = locked ? base.lerp(new THREE.Color(0.55, 0.58, 0.62), 0.45) : base;
+  if (alpha) {
+    // gravel roads alpha-blend into their skirt/shoulder: a `aT` vertex
+    // attribute (0 at the road edge, 1 at the feather band's outer boundary)
+    // drives a smoothstep fade in the fragment shader. The band's outer
+    // boundary is always exactly alpha 0, so the polygon edge itself never
+    // shows. Opaque pass (skirts, pads, terrain) renders first; the ribbon
+    // blends over it — depthWrite stays on so depth stays deterministic.
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', 'attribute float aT;\nvarying float vT;\n#include <common>')
+        .replace('#include <begin_vertex>', 'vT = aT;\n#include <begin_vertex>');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', 'varying float vT;\n#include <common>')
+        .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= 1.0 - smoothstep(0.0, 1.0, vT);');
+    };
+    mat.customProgramCacheKey = () => 'ribbon-alpha';
+  }
   return mat;
 }
 const SKIRT_COLOR = new THREE.Color(0.62, 0.78, 0.45); // graded earth, slightly darker than grass
@@ -615,22 +776,29 @@ export function rebuildRoads(scene, net) {
   for (const seg of net.segments.values()) {
     const def = ROAD_TYPES[seg.type];
     const lift = seg.locked ? 0.32 : 0.24;
+    const rough = def.key === 'dirt' ? ROUGH_AMP : 0; // gravel: ragged edges
     const trimA = trimAtNode(net, seg, net.nodes.get(seg.a));
     const trimB = trimAtNode(net, seg, net.nodes.get(seg.b));
-    const trimmed = trimPolyline(seg.pts, trimA, trimB);    // embankment slope: connects the road edge down to the terrain on both
-    // sides (trimmed further so skirt bands stay clear of the continuous road)
+    const trimmed = trimPolyline(seg.pts, trimA, trimB);
+    // embankment slope: connects the road edge down to the terrain on both
+    // sides. Rough mode builds it from the ribbon's own polyline (the skirt
+    // drops rows near the ends itself to stay clear of the junction pad);
+    // straight mode keeps the extra 3 m trim
+    const skirtPts = rough ? trimmed : trimPolyline(seg.pts, trimA + 3, trimB + 3);
     const skirt = new THREE.Mesh(
-      skirtGeometry(trimPolyline(seg.pts, trimA + 3, trimB + 3), roadWidth(def), lift, 2.4),
+      skirtGeometry(skirtPts, roadWidth(def), lift, SKIRT_W, rough),
       skirtMat
     );
     skirt.receiveShadow = true;
     group.add(skirt);
     const mesh = new THREE.Mesh(
-      ribbonGeometry(trimmed, roadWidth(def), lift),
-      ribbonMaterial(seg.type, seg.locked)
+      ribbonGeometry(trimmed, roadWidth(def), lift, 7, rough),
+      // junction pads below keep the plain opaque material (no aT attribute)
+      ribbonMaterial(seg.type, seg.locked, rough)
     );
     mesh.receiveShadow = true;
     mesh.userData.segId = seg.id;
+    if (rough) mesh.renderOrder = -1; // alpha ribbon: draw before district zone overlays so zones tint it like opaque roads
     group.add(mesh);
     segMeshes.set(seg.id, mesh);
     // paint + median: pulled back past the junction square on BOTH ends so

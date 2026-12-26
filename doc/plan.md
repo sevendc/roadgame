@@ -185,6 +185,29 @@ Verified with a headless static-scene multi-frame pixel diff (fleet + demand
 frozen): junction close-up 0.000 % changed, and every remaining diff traces to
 the animated water shader (river/lake), not roads.
 
+**Gravel texture + ragged road edges (2026-12-26):** dirt roads now render a
+generated `gravel.png` (raw output, contrast-boosted 1.9×, MirroredRepeat — the
+seam-blend crossfade averages the grain away, see `doc/art-pipeline.md`), and
+their edges wobble: each ribbon/skirt edge is displaced laterally by a
+deterministic 2D value noise sampled from WORLD positions (`edgeWobble` in
+`citymesh.js`), so ribbon and skirt share the exact same inner edge (no seam)
+and repeated rebuilds are stable. Two invariants kept intact:
+- **Wobble fades to 0 within 6 m of every ribbon end** — ends stay straight
+  cross-sections, so `trimAtNode`/`trimPolyline` junction cuts and the pads
+  still meet exactly, and split pieces of one road stay continuous at nodes.
+- **The wobble is render-only** — `net.pts`, the lane graph and the 10 m grid
+  alignment are untouched; `roadSurfaceY` crest sampling still covers the full
+  un-wobbled width, so a ±0.55 m edge swing can never bury an edge.
+- **Alpha-feathered edges**: rough ribbons get 4 columns per row — the road edge
+  plus a ~1.2 m feather band beyond it, carrying an `aT` vertex attribute (0 at
+  the edge, 1 at the band's outer boundary) that a Lambert `onBeforeCompile`
+  patch turns into a smoothstep alpha fade (`transparent`, depthWrite stays on).
+  The band's outer boundary is always exactly alpha 0 (no visible polygon edge),
+  its width is noise-modulated for a patchy fade, and it is draped onto the
+  skirt slope so it never floats. Pads keep the plain opaque material (no `aT`).
+  Rough ribbons set `renderOrder = -1` so the translucent district zone overlays
+  tint them like opaque roads instead of racing them in the transparent sort.
+
 **5. District buildings — modular seeded factory (2026-12-25):** replaced the old
 monolithic `createBuildings` (3 box kinds + pyramids + chimneys) with a modular
 building factory:

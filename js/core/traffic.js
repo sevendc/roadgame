@@ -341,8 +341,11 @@ export function findLeader(fleet, car, graph) {
 function parkCar(fleet, car, edge, lane) {
   const def = ROAD_TYPES[edge.type];
   // park just beside where the car actually stopped (no backward jump to a
-  // fixed spot near the anchor — the arrival should read as a smooth stop)
-  const stopS = Math.min(Math.max(car.s - 1, 2), Math.max(2, lane.length - 2));
+  // fixed spot near the anchor — the arrival should read as a smooth stop),
+  // but never inside the junction pad: the shoulder spot stays short of the
+  // stop line so a waking resident pulls out before it, not inside the box
+  const maxStop = lane.length - (edge.stopOff ?? 3) - 2;
+  const stopS = Math.min(Math.max(car.s - 1, 2), Math.max(2, maxStop));
   const r = samplePath(lane.pts, lane.cum, stopS);
   const off = laneOffset(def, car.laneIdx) + 1.6; // onto the shoulder
   car.mode = 'parked';
@@ -440,10 +443,15 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
       const lane = edge.lanes[car.laneIdx];
       // release the junction slot once we've passed through it (into a different edge)
       if (car.crossNode && car.edgeId !== car.movFrom) {
-        if (car.s > 3) {
+        // clear of the box = center beyond the pad extent on this exit arm
+        // (the reverse twin edge of this segment carries the stop offset for
+        // this node's pad; it includes a +2 line margin we don't need here)
+        const revStop = graph.edges.get(`${edge.segId}#${1 - edge.dir}`)?.stopOff ?? 3;
+        const clearS = revStop > 3 ? revStop - 2 : 3;
+        if (car.s > clearS) {
           releaseCrossing(car);
           // a landed car stuck in a queue just past the node must not hold the
-          // previous node's slot forever (it may never clear s = 3)
+          // previous node's slot forever (it may never clear the box)
         } else if (car.v < 0.3 && fleet.simT - (car.landedT ?? fleet.simT) > 4) {
           releaseCrossing(car);
         }
@@ -521,6 +529,33 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
     const lead = findLeader(fleet, car, graph);
     if (lead.gap < gap) { gap = lead.gap; dV = lead.dV; }
 
+    // junction approach speed envelope (city streets): a car not yet granted a
+    // slot must never be faster than what still stops at the stop line with the
+    // IDM's own decel (max decel ≈ a in the IDM). Without this, cars land from
+    // the previous junction at speed, cannot brake in time, blow through the
+    // line and strand inside the pad. Granted cars are exempt — they are
+    // committed to crossing and must keep flow. Highway traffic is exempt (its
+    // through movements never yield).
+    let v0eff = v0;
+    if (car.mode === 'lane' && edge) {
+      const laneHere = edge.lanes[car.laneIdx] ?? edge.lanes[0];
+      if (car.edgeIdx + 1 >= car.route.length) {
+        // final approach to the destination (a district anchor can sit ON a
+        // junction node): roll up smoothly instead of crossing the box at
+        // full speed and parking from a blur
+        const rem = Math.max((laneHere?.length ?? 0) - car.s, 0);
+        v0eff = Math.min(v0eff, Math.sqrt(2 * car.veh.accel * rem) + 0.6);
+      } else if (!car.crossNode && edge.type !== 'highway') {
+        const node = graph.nodes.get(edge.to);
+        if (node?.controlled) {
+          const dts = ((laneHere?.length ?? 0) - (edge.stopOff ?? SIM.STOP_OFF)) - car.s;
+          if (dts < 45) {
+            v0eff = Math.min(v0eff, Math.sqrt(2 * car.veh.accel * Math.max(dts, 0)) + 0.5);
+          }
+        }
+      }
+    }
+
     // junction slot (controlled nodes only, lane mode, not the final edge)
     if (car.mode === 'lane' && edge && car.edgeIdx + 1 < car.route.length) {
       const node = graph.nodes.get(edge.to);
@@ -528,7 +563,9 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
         const lane = edge.lanes[car.laneIdx];
         // high-speed edges need a much longer look-ahead to stop in time
         const reqDist = Math.max(SIM.REQ_DIST, v0 * 2.2);
-        const distToStop = (lane.length - SIM.STOP_OFF) - car.s;
+        // stop line sits just outside the junction pad (see stopOff in roadgraph.js)
+        const stopLine = lane.length - (edge.stopOff ?? SIM.STOP_OFF);
+        const distToStop = stopLine - car.s;
         // a stopped car far from the line must not hold its slot (it is leader-blocked)
         if (car.crossNode && car.edgeId === car.movFrom && car.v < 0.3 && distToStop > 4) {
           releaseCrossing(car);
@@ -536,21 +573,34 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
         // a granted car standing still before the box (queued behind other cars,
         // or waiting for exit space) must lose its slot after a moment: the slot
         // serializes the whole start arm, so a blocked holder deadlocks the
-        // queue behind it — the car in front can never be granted while it waits
+        // queue behind it — the car in front can never be granted while it waits.
+        // Only BEFORE the stop line: past the line the car is committed — it
+        // cannot re-queue (no reversing), and revoking there strands it inside
+        // the pad waiting for conflicts to clear.
         if (car.crossNode && car.edgeId === car.movFrom) {
           if (car.v < 0.3) {
             car.slotWaitT = (car.slotWaitT ?? 0) + dt;
-            if (car.slotWaitT > 3) releaseCrossing(car);
+            if (car.slotWaitT > 3 && distToStop > 0) releaseCrossing(car);
           } else {
             car.slotWaitT = 0;
           }
         }
-        // a granted car that has not entered the box yet re-checks the exit edge:
-        // if the space was lost (queue spilled back over the landing spot), give
-        // the slot back and re-queue behind the stop line instead of blocking the box
-        if (car.crossNode && edge.type !== 'highway' &&
+        // a granted car BEFORE the stop line whose exit space was lost (queue
+        // spilled back over the landing spot) holds at the line, keeping its
+        // slot and priority — but only briefly: the hold can oscillate
+        // (stop-and-go while the exit queue drains), which would reset any
+        // v-based stall timer and hold the slot for the whole drain. After 2 s
+        // of continuous hold the slot is released and the car becomes a normal
+        // line-queuer (it re-grants when the exit clears). Past the line the
+        // car is committed and proceeds — revoking there would strand it
+        // inside the pad (it cannot reverse).
+        if (car.crossNode && edge.type !== 'highway' && distToStop > 0 &&
             !exitSpaceOk(fleet, graph, car.route[car.edgeIdx + 1], car.veh.length)) {
-          releaseCrossing(car);
+          if (distToStop < gap) { gap = Math.max(distToStop, 0.05); dV = car.v; } // hold at the line
+          car.exitHoldT = (car.exitHoldT ?? 0) + dt;
+          if (car.exitHoldT > 2) releaseCrossing(car);
+        } else {
+          car.exitHoldT = 0;
         }
         // fairness clock: time spent standing at this stop line. After 6 s a
         // car earns an 8 s priority window over conflicting movements, then the
@@ -597,13 +647,13 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
 
     // IDM
     const a = car.veh.accel, b = car.veh.brake;
-    car._v0 = v0; // speed limit this tick (frustration detection reads it)
+    car._v0 = v0eff; // speed limit this tick (frustration detection reads it)
     let acc;
     if (gap === Infinity) {
-      acc = a * (1 - Math.pow(car.v / v0, 4));
+      acc = a * (1 - Math.pow(car.v / v0eff, 4));
     } else {
       const sStar = SIM.S0 + Math.max(0, car.v * SIM.T + (car.v * dV) / (2 * Math.sqrt(a * b)));
-      acc = a * (1 - Math.pow(car.v / v0, 4) - Math.pow(sStar / Math.max(gap, 0.5), 2));
+      acc = a * (1 - Math.pow(car.v / v0eff, 4) - Math.pow(sStar / Math.max(gap, 0.5), 2));
     }
     car.v = Math.max(0, car.v + acc * dt);
     car.s += car.v * dt;

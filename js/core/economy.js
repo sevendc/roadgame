@@ -30,14 +30,21 @@ export function refund(econ, amount) {
 
 // Payout on trip completion: base fare × speed bonus.
 // Bonus is 0.75×…1.25× of fare depending on actual vs free-flow trip time.
+// Only trips that cross zones (district → different district, or via a
+// highway portal) earn income; intra-district ambient trips complete but pay
+// nothing (car.originDistrict / car.destDistrict are zone names, set by
+// demand.js; portals count as their own zone).
 export function onTrip(econ, car, simT) {
+  econ.trips++;
+  const pays = car.originDistrict != null && car.destDistrict != null
+    && car.originDistrict !== car.destDistrict;
+  if (!pays) return 0;
   const actual = simT - car.spawnT;
   const ratio = car.freeFlowTime > 0 ? car.freeFlowTime / Math.max(actual, 0.1) : 0.5;
   const mult = 0.75 + 0.5 * clamp01(ratio);
   const amt = Math.round(car.veh.fare * mult);
   econ.budget += amt;
   econ.earned += amt;
-  econ.trips++;
   econ.tripTimeSum += actual;
   econ.events.push({ t: simT, amt });
   // prune events older than 120 sim-seconds

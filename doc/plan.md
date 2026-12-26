@@ -456,6 +456,30 @@ enough for 300–800 active cars on a mid laptop.**
   line 6 s an 8 s priority window over conflicting grants (windowed, single
   holder per node), so an opposing platoon cannot freeze a side street — the
   pre-fix symptom was cars standing parked at junctions indefinitely.
+- **Stop lines sit outside the box (2026-12-26):** the visual bug "car parked in
+  the middle of an intersection" had three compounding causes, all fixed:
+  1. The stop line was a fixed 3 m before the junction *center*, but the bare
+     asphalt pad reaches ~5 m (road half-width) along each arm — stopped cars
+     stood inside the pad. `buildGraph` now computes a per-edge `stopOff`:
+     pad extent = max over crossing arms of `halfWidth / |sin θ|` (same
+     geometry as the paint trim in citymesh.js) + 2 m margin, clamped to ⅓ of
+     the arm. Park/shoulder positions (`parkCar`, `parkSpot`, `pullOut`) use
+     the same bound so parked cars and waking residents never sit in the box.
+  2. Cars blew through the line at full speed and hard-stopped past it (the
+     stop-line gap clamps at 0.05 m, and IDM decel ≈ accel is too slow from
+     10+ m/s). Non-granted city cars now follow a speed envelope near
+     controlled nodes: never faster than `√(2·accel·distToStop) + 0.5`, so
+     they can always stop at the line. Granted cars and highway traffic are
+     exempt (committed to crossing / never yield).
+  3. A granted car whose exit space vanished mid-approach used to be revoked
+     (stranding it past the line, unable to reverse) — now it holds at the
+     line keeping its slot, but only ≤2 s (`exitHoldT`): the hold oscillates
+     with the draining exit queue, which resets v-based stall timers and used
+     to pin the slot for 30 s+. Past the line a car is committed and keeps
+     its slot; arrival parking and shoulder spots also respect `stopOff`.
+  Verified with `test/debug-inbox-stop.mjs` (headless: stopped-in-box car
+  seconds ≈ 0) and `test/debug-inbox-browser.mjs` (real game loop: stopped
+  cars near junctions all stand ≥3 m outside the pad, at the stop line).
 - Controller selection, automatic per local topology:
   - Low traffic × low traffic → uncontrolled (priority-to-right).
   - Arterial crosses anything → traffic lights with adaptive cycle timers.
@@ -475,7 +499,9 @@ enough for 300–800 active cars on a mid laptop.**
 
 ## 7. Economy
 
-- **Income:** each completed trip pays `base fare × vehicle factor × speed bonus`.
+- **Income:** each completed *inter-district* trip pays `base fare × vehicle factor × speed bonus`.
+  - Only trips that cross a zone boundary earn money: district → different district, or via a highway portal. Intra-district ambient trips complete normally (they still count in trips/avg trip time) but pay nothing — otherwise a connected map earns income with zero player-built roads (the map ships pre-connected).
+  - Implementation: `car.originDistrict` / `car.destDistrict` are zone names (portals count as their own zone), set by `demand.js` at every trip start; `onTrip` pays only when they differ.
   - Speed bonus: compare actual trip time vs. free-flow estimate for that route.
 - **Costs:** building (per segment), upgrades (difference), demolition refund 30%.
 - **Interest/loans:** none in v1 — keep the economy legible.

@@ -42,7 +42,7 @@ for (let i = 0; i < steps; i++) {
       const edge = graph.edges.get(c.edgeId);
       const lane = edge?.lanes[c.laneIdx];
       if (!lane) continue;
-      const distToStop = (lane.length - 3) - c.s;
+      const distToStop = (lane.length - (edge.stopOff ?? 3)) - c.s;
       if (distToStop > 4) continue;
       const node = graph.nodes.get(edge.to);
       if (!node?.controlled) continue;
@@ -91,7 +91,7 @@ for (let i = 0; i < steps; i++) {
         const edge = graph.edges.get(c.edgeId);
         const lane = edge?.lanes[c.laneIdx];
         const node = edge ? graph.nodes.get(edge.to) : null;
-        const distToStop = lane ? (lane.length - 3) - c.s : -1;
+        const distToStop = lane ? (lane.length - (edge.stopOff ?? 3)) - c.s : -1;
         const nextId = c.route[c.edgeIdx + 1];
         const exitEdge = graph.edges.get(nextId);
         let exitRear = Infinity;

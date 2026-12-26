@@ -58,7 +58,7 @@ export function seedResidents(dem, net, graph, fleet, perDistrict = 12) {
         const route = findRoute(graph, VEHICLE_TYPES[typeKey], a, b);
         if (!route) continue;
         const car = spawnCar(fleet, graph, typeKey, route.edges, route.freeFlowTime, a, b);
-        if (car) { car.destDistrict = name; car.exitTrip = false; }
+        if (car) { car.originDistrict = name; car.destDistrict = name; car.exitTrip = false; }
       } else {
         // parked residents along the district streets, waking up staggered
         const typeKey = pickVehicleType(types);
@@ -174,7 +174,10 @@ function pullOut(fleet, graph, car, toKey, opts) {
   const lane = pe?.lanes[0];
   if (!pe || !lane) return null;
   const pr = projectPointPath({ x: car.x, z: car.z }, lane.pts);
-  const s0 = Math.max(0.5, Math.min(pr.s, lane.length - 4));
+  // enter the lane at the car's own arc position, but never inside the
+  // junction pad — a waking resident must join traffic before the stop line
+  // (see stopOff in roadgraph.js), not stand in the box waiting for a slot
+  const s0 = Math.max(0.5, Math.min(pr.s, pe.length - (pe.stopOff ?? 3) - 2));
   // landing spot on the lane must be clear of other traffic
   for (const c of fleet.cars) {
     if (c.mode !== 'lane' || c.edgeId !== pe.id || c.laneIdx !== 0) continue;
@@ -202,6 +205,7 @@ function pullOut(fleet, graph, car, toKey, opts) {
   car.freeFlowTime = tail;
   car.originNode = pe.from;
   car.destNode = toKey;
+  car.originDistrict = car.destDistrict; // the district the car is leaving
   car.destDistrict = opts.destDistrict;
   car.exitTrip = opts.exitTrip;
   car.parkEdgeId = null;
@@ -251,6 +255,7 @@ function trySpawn(dem, net, graph, fleet, fromName, toName, types, forceType = n
   }
   const car = spawnCar(fleet, graph, typeKey, route.edges, route.freeFlowTime, fromKey, toKey);
   if (car) {
+    car.originDistrict = fromName;
     car.destDistrict = toName;
     car.exitTrip = dem.portals.has(toName);
   } else {
@@ -281,7 +286,8 @@ function parkSpot(graph, anchorKeys, slot, typeKey, resident = false) {
   const lane = edge?.lanes[0];
   if (!lane) return null;
   const s = resident ? 6 + ((slot * 7) % Math.max(8, lane.length - 14)) : 5 + (slot % 6) * 8;
-  if (s > lane.length - 4) return null;
+  // never inside the junction pad (stop line + nose margin)
+  if (s > lane.length - (edge.stopOff ?? 3) - 2) return null;
   const r = samplePath(lane.pts, lane.cum, s);
   const off = laneOffset(ROAD_TYPES[edge.type], 0) + 1.6; // onto the shoulder
   return {

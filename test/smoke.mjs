@@ -38,7 +38,8 @@ function check(name, cond) {
     trafficStep(fleet, graph, 1 / 30, { onArrive: (c) => { arrived++; onTrip(econ, c, fleet.simT); } });
   }
   check('car arrived at destination', arrived === 1);
-  check('payout received', econ.trips === 1 && econ.earned > 0);
+  // trips with no district zones (raw spawnCar) count but pay nothing
+  check('zoneless trip counts without payout', econ.trips === 1 && econ.earned === 0);
 }
 
 // --- 2. crossing auto-split ---------------------------------------------------
@@ -119,6 +120,13 @@ function check(name, cond) {
   }
   check('trips completed end-to-end', trips > 5);
   check('economy earning', econ.earned > 0 && incomePerMin(econ) > 0);
+  // income policy: only inter-district trips pay (see js/core/economy.js)
+  const econZone = createEconomy(0);
+  const mkCar = (o, d) => ({ veh: { fare: 100 }, spawnT: 0, freeFlowTime: 10, originDistrict: o, destDistrict: d });
+  onTrip(econZone, mkCar('Housing North', 'Housing North'), 10);
+  check('intra-district trips pay nothing', econZone.earned === 0 && econZone.trips === 1);
+  onTrip(econZone, mkCar('Housing North', 'Commercial'), 10);
+  check('cross-district trips pay', econZone.earned > 0);
   // sanity: no NaN positions
   let nan = false;
   for (const c of fleet.cars) if (!Number.isFinite(c.x) || !Number.isFinite(c.z) || !Number.isFinite(c.v)) nan = true;

@@ -342,6 +342,40 @@ export function buildGraph(net) {
   const nodes = new Map();
   const edges = new Map();
 
+  // Stop-line offset for an edge ending at `toKey`: the junction pad (bare
+  // asphalt square) reaches `halfWidth(otherArm) / |sin θ|` along this arm for
+  // every crossing arm (same geometry as the paint trim in citymesh.js). The
+  // stop line sits just beyond that so a car held at the line — center ~1 m
+  // short of it — keeps its whole body outside the box instead of standing in
+  // the middle of the intersection. Collinear continuations don't bound the
+  // pad along this axis and are skipped. Edges without crossing arms (T/C/Y
+  // corner nodes, uncontrolled) fall back to the legacy 3 m offset. Clamped to
+  // a third of the arm so short arms between close junctions keep a usable
+  // stop line.
+  function stopOffsetAtNode(net, seg, toKey, armLen) {
+    const node = net.nodes.get(toKey);
+    const end = net.nodes.get(toKey === seg.a ? seg.b : seg.a);
+    if (!node || !end) return 3;
+    const mx = end.x - node.x, mz = end.z - node.z;
+    const ml = Math.hypot(mx, mz) || 1;
+    let ext = 0;
+    for (const sid of node.segs) {
+      if (sid === seg.id) continue;
+      const s2 = net.segments.get(sid);
+      const otherKey = s2.a === toKey ? s2.b : s2.a;
+      const op = net.nodes.get(otherKey);
+      if (!op) continue;
+      const dx = op.x - node.x, dz = op.z - node.z;
+      const l = Math.hypot(dx, dz) || 1;
+      const cross = Math.abs((mx * dz - mz * dx) / (ml * l));
+      if (cross < 0.2) continue; // collinear arm — doesn't bound the pad here
+      const hw = roadWidth(ROAD_TYPES[s2.type]) / 2;
+      ext = Math.max(ext, Math.min(hw / cross, 60));
+    }
+    if (ext <= 0) return 3;
+    return Math.min(ext + 2, armLen * 0.35);
+  }
+
   const gnode = (key) => {
     let n = nodes.get(key);
     if (!n) {
@@ -367,12 +401,15 @@ export function buildGraph(net) {
         const pts = offsetPath(base, laneOffset(def, li));
         lanes.push({ pts, cum: pathCum(pts), length: pathLength(pts), cars: [], _mark: -1 });
       }
+      const toKey = dir === 0 ? seg.b : seg.a;
+      const fromKey = dir === 0 ? seg.a : seg.b;
       const edge = {
         id: `${seg.id}#${dir}`,
         segId: seg.id, dir, type: seg.type, speed: def.speed, length: len,
-        from: dir === 0 ? seg.a : seg.b,
-        to: dir === 0 ? seg.b : seg.a,
+        from: fromKey,
+        to: toKey,
         lanes,
+        stopOff: stopOffsetAtNode(net, seg, toKey, len),
       };
       edges.set(edge.id, edge);
       gnode(edge.from).out.push(edge.id);

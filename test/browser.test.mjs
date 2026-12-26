@@ -1,5 +1,9 @@
 // Browser test: loads the real page in headless Chromium, captures console errors,
 // builds roads with REAL mouse events, verifies simulation state, screenshots.
+// G2: the district seeds place their cells randomly per session, so all build
+// drags are planned AT RUNTIME from the live registry/anchors (in-page import
+// of the real validators); a forced-growth step exercises the whole growth
+// cascade (graph, roads, terrain, zones, buildings). `?seed=` pins the layout.
 // Run: node test/browser.test.mjs
 import { chromium } from 'playwright';
 import http from 'node:http';
@@ -45,14 +49,19 @@ try {
   page.on('pageerror', (err) => errors.push('pageerror: ' + err.message));
   page.on('requestfailed', (req) => errors.push('requestfailed: ' + req.url()));
 
-  await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'networkidle' });
+  await page.goto(`http://localhost:${PORT}/?seed=12345`, { waitUntil: 'networkidle' });
   await page.waitForTimeout(2500);
 
   // 1. boot
   const booted = await page.evaluate(() => !!window.__game && !!window.__game.net);
   check('game booted (window.__game present)', booted);
   const before = await page.evaluate(() => window.__game.net.segments.size);
-  check('locked district roads loaded', before > 30);
+  check('locked district roads loaded', before > 10);
+  const layout = await page.evaluate(() => ({
+    seed: window.__game.seed,
+    cells: window.__game.districts.list.map((d) => `${d.name}@[${[...d.cells][0]}]`),
+  }));
+  console.log(`    (seed=${layout.seed}: ${layout.cells.join(', ')})`);
 
   // 2. no console/page errors so far
   check('no browser errors after boot', errors.length === 0);
@@ -60,19 +69,50 @@ try {
 
   await page.screenshot({ path: 'test/shots/1-initial.png' });
 
-  // 3. build a road with real mouse events: Housing North anchor (-60,-120) → east (80,-120)
-  const playerCount = () => page.evaluate(() => [...window.__game.net.segments.values()].filter((s) => !s.locked).length);
-  const a = await page.evaluate(() => window.__game.worldToScreen(-60, -120));
-  const m = await page.evaluate(() => window.__game.worldToScreen(10, -120));
-  const b = await page.evaluate(() => window.__game.worldToScreen(80, -120));
-  await page.mouse.move(a.x, a.y);
-  await page.mouse.down();
-  await page.mouse.move(m.x, m.y, { steps: 6 });
-  await page.mouse.move(b.x, b.y, { steps: 6 });
-  await page.screenshot({ path: 'test/shots/2-preview.png' });
-  await page.mouse.up();
-  await page.waitForTimeout(300);
+  // helper (runs in page): plan a build from a district anchor in a direction
+  // that passes BOTH the road-graph validator and the build-tool checks
+  // (water/steepness/district band/building spots)
+  const planBuild = (district, avoid) => page.evaluate(async ([district, avoid]) => {
+    const g = window.__game;
+    const { validateSegment } = await import('./js/core/roadgraph.js');
+    const { validateAll } = await import('./js/ui/buildtools.js');
+    const keys = g.net.anchors.get(district);
+    const rects = g.districts.rects();
+    const spots = g.buildings();
+    for (const key of keys) {
+      const n = g.graph.nodes.get(key);
+      const a = { x: n.x, z: n.z };
+      for (const len of [120, 80, 60]) {
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const b = { x: a.x + dx * len, z: a.z + dz * len };
+          if (avoid && Math.abs(b.x - avoid.x) + Math.abs(b.z - avoid.z) < 40) continue;
+          const v = validateSegment(g.net, a, b, 'street');
+          if (!v.ok) continue;
+          const pts = [];
+          for (let s = 0; s <= len; s += 10) pts.push({ x: a.x + dx * s, z: a.z + dz * s });
+          const va = validateAll(g.net, pts, 'street', spots, rects);
+          if (va.ok) return { a, b, cost: v.cost, len };
+        }
+      }
+    }
+    return null;
+  }, [district, avoid]);
 
+  const drag = async (a, b) => {
+    const s1 = await page.evaluate((p) => window.__game.worldToScreen(p.x, p.z), a);
+    const s2 = await page.evaluate((p) => window.__game.worldToScreen(p.x, p.z), b);
+    await page.mouse.move(s1.x, s1.y);
+    await page.mouse.down();
+    await page.mouse.move(s2.x, s2.y, { steps: 6 });
+    await page.mouse.up();
+  };
+
+  // 3. build a road with real mouse events from a district anchor
+  const playerCount = () => page.evaluate(() => [...window.__game.net.segments.values()].filter((s) => !s.locked).length);
+  const plan1 = await planBuild('Housing North', null);
+  check('a valid build direction exists from Housing North', !!plan1);
+  await drag(plan1.a, plan1.b);
+  await page.waitForTimeout(300);
   const after = await playerCount();
   const built = await page.evaluate(() => {
     const g = window.__game;
@@ -82,38 +122,21 @@ try {
   const budget = await page.evaluate(() => window.__game.econ.budget);
   check('road committed via mouse drag', after === 1);
   console.log(`    (built ${built.len.toFixed(4)}m cost ${built.costPaid}, budget ${budget}, spent ${await page.evaluate(() => window.__game.econ.spent)})`);
-  check('built segment is 140m costing 1120', built.len === 140 && built.costPaid === 1120);
-  check('road spend charged (1120)', (await page.evaluate(() => window.__game.econ.spent)) === 1120);
+  check('built segment charged length × street rate', built.costPaid === Math.round(built.len) * 8);
+  check('road spend charged', (await page.evaluate(() => window.__game.econ.spent)) === built.costPaid);
 
-  // 4. connect toward the Commercial anchor (80,-40): the drag lands on the
-  //    district street x=80, so it gets trimmed at the nearest node (80,-80)
-  //    → 40m for $320
-  const c = await page.evaluate(() => window.__game.worldToScreen(80, -40));
-  await page.mouse.move(b.x, b.y);
-  await page.mouse.down();
-  await page.mouse.move(c.x, c.y, { steps: 6 });
-  await page.mouse.up();
-  const d = await page.evaluate(() => window.__game.worldToScreen(20, -40));
-  const e = await page.evaluate(() => window.__game.worldToScreen(20, -120));
-  await page.mouse.move(d.x, d.y);
-  await page.mouse.down();
-  await page.mouse.move(e.x, e.y, { steps: 6 });
-  await page.mouse.up();
-  await page.waitForTimeout(500);
-  const spendAfter3 = await page.evaluate(() => window.__game.econ.spent);
-  check('all three player roads built', (await playerCount()) >= 3);
-  check('road spend consistent (1120 + 320 + 640)', spendAfter3 === 2080);
-
-  // 4b. curved road: drag a chord from the Housing South anchor eastward and
-  //     bend it with the mouse wheel while dragging (zoom is suspended).
-  //     Wheel deltas are scaled by pixel distance (BEND_STEP per 100 px) with
-  //     a per-event clamp, so this single -240 event bends ≈ +7.2 m.
+  // 4. curved road: drag a chord from another district and bend it with the
+  //    mouse wheel while dragging (zoom is suspended).
+  //    Wheel deltas are scaled by pixel distance (BEND_STEP per 100 px) with
+  //    a per-event clamp, so this single -240 event bends ≈ +7.2 m.
   const segCountBeforeCurve = await page.evaluate(() => window.__game.net.segments.size);
-  const f = await page.evaluate(() => window.__game.worldToScreen(-60, 120));
-  const g = await page.evaluate(() => window.__game.worldToScreen(20, 120));
-  await page.mouse.move(f.x, f.y);
+  const plan2 = await planBuild('Housing South', plan1.b);
+  check('a valid build direction exists from Housing South', !!plan2);
+  const s1 = await page.evaluate((p) => window.__game.worldToScreen(p.x, p.z), plan2.a);
+  const s2 = await page.evaluate((p) => window.__game.worldToScreen(p.x, p.z), plan2.b);
+  await page.mouse.move(s1.x, s1.y);
   await page.mouse.down();
-  await page.mouse.move(g.x, g.y, { steps: 6 });
+  await page.mouse.move(s2.x, s2.y, { steps: 6 });
   await page.mouse.wheel(0, -240); // 4 notches up → bend +24 m
   await page.waitForTimeout(100);
   await page.screenshot({ path: 'test/shots/4-curve-preview.png' });
@@ -125,6 +148,20 @@ try {
     return { n: seg.pts.length, len: Math.hypot(seg.pts.at(-1).x - seg.pts[0].x, seg.pts.at(-1).z - seg.pts[0].z) };
   });
   check('curved road committed as a sampled arc', curve.n > 10 && curve.len > 70);
+
+  // 4b. a third road from another district; spend must equal the sum charged
+  const plan3 = await planBuild('Commercial', plan2.b);
+  check('a valid build direction exists from Commercial', !!plan3);
+  await drag(plan3.a, plan3.b);
+  await page.waitForTimeout(300);
+  check('all three player roads built', (await playerCount()) >= 3);
+  const spend = await page.evaluate(() => {
+    const g = window.__game;
+    return [...g.net.segments.values()].filter((s) => !s.locked)
+      .reduce((sum, s) => sum + s.costPaid, 0);
+  });
+  check('road spend consistent (sum of charged segments)', (await page.evaluate(() => window.__game.econ.spent)) === spend);
+
   // trips can take ~30-60s through the junction chain — poll up to 45s more
   let state = null, maxFleet = 0;
   for (let i = 0; i < 45; i++) {
@@ -155,7 +192,27 @@ try {
   check('speech bubbles visible above waiting cars', bub > 0);
   console.log(`    (waitingCars=${waitingCars}, bubbles=${bub})`);
 
-  // 5. final: no browser errors at all
+  // 7. G2 growth cascade: force a district's growth meter over its need and
+  //    wait for a growth tick (every 2 s) — the district must annex a cell,
+  //    build its border streets and the render side must rebuild without errors
+  const growthBefore = await page.evaluate(() => ({
+    segs: window.__game.net.segments.size,
+    cells: window.__game.districts.byName.get('Commercial').cells.size,
+    cellsTotal: window.__game.districts.list.reduce((s, d) => s + d.cells.size, 0),
+  }));
+  await page.evaluate(() => window.__game.econ.arrivals.set('Commercial', 999));
+  await page.waitForTimeout(4000);
+  const growthAfter = await page.evaluate(() => ({
+    segs: window.__game.net.segments.size,
+    cells: window.__game.districts.byName.get('Commercial').cells.size,
+    cellsTotal: window.__game.districts.list.reduce((s, d) => s + d.cells.size, 0),
+  }));
+  check('forced arrivals grew the district (cell annexed + streets built)',
+    growthAfter.cells > growthBefore.cells && growthAfter.segs > growthBefore.segs);
+  console.log(`    (growth: ${growthBefore.cellsTotal} → ${growthAfter.cellsTotal} cells, segments ${growthBefore.segs} → ${growthAfter.segs})`);
+  await page.screenshot({ path: 'test/shots/5-grown.png' });
+
+  // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   check('no browser errors at end', errors.length === 0);
   if (errors.length) errors.forEach((e) => console.error('   ', e));
 } finally {

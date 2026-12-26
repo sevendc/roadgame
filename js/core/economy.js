@@ -9,6 +9,13 @@ export function createEconomy(budget) {
     tripTimeSum: 0,
     events: [],       // { t, amt } for income/min (sim time)
     simT: 0,
+    // growth feed (G2, doc/growth.md §4): completed trips that CROSSED a
+    // zone boundary fill the destination district's growth meter (ambient
+    // self-loops don't — an unconnected district must not grow on its own
+    // loops). nodeArrivals tallies per destination node so growth knows
+    // which anchor the traffic actually came through.
+    arrivals: new Map(),     // destDistrict name → count since last drain
+    nodeArrivals: new Map(), // dest node key → count since last drain
   };
 }
 
@@ -36,6 +43,12 @@ export function refund(econ, amount) {
 // demand.js; portals count as their own zone).
 export function onTrip(econ, car, simT) {
   econ.trips++;
+  if (car.destDistrict != null && car.originDistrict !== car.destDistrict) {
+    econ.arrivals.set(car.destDistrict, (econ.arrivals.get(car.destDistrict) ?? 0) + 1);
+  }
+  if (car.destNode != null) {
+    econ.nodeArrivals.set(car.destNode, (econ.nodeArrivals.get(car.destNode) ?? 0) + 1);
+  }
   const pays = car.originDistrict != null && car.destDistrict != null
     && car.originDistrict !== car.destDistrict;
   if (!pays) return 0;

@@ -5,8 +5,11 @@
 > district nearby. The city is alive — the player is still just the traffic engineer
 > who connects it.
 
-Status: **planned** · Created 2026-12-22. Decisions below were confirmed with the
-project owner; revisit only if play-testing disagrees.
+Status: **G1 + G2 done 2026-12-26, G3 next** · Created 2026-12-22. Decisions below were
+confirmed with the project owner; revisit only if play-testing disagrees.
+G1/G2 implementation decisions (lattice origin, rate semantics, map rework,
+growth mechanics) are recorded in [plan.md](plan.md) §M2/G1–G2 and in the
+checklists below.
 
 ## 1. Decisions (locked)
 
@@ -56,7 +59,10 @@ district = {
 ```
 
 - **Seed = 1 cell** (40 m pitch → ~60×60 m footprint incl. street band): one block of
-  buildings, a short U-shaped locked street, 1–2 anchors on it, a handful of residents.
+  buildings, a ring of locked stub streets (derived, 4 lattice lines), 2 anchors on the
+  west/east ring streets, a handful of residents. *(Done with G2: the map ships one-block
+  seeds with randomly drawn starting cells; `createDistricts` still accepts explicit
+  `cells` for deterministic tests.)*
 - **Streets are the lattice lines bordering owned cells.** Growing = annex an adjacent
   cell and add only its border lines that don't exist yet (shared edges already exist).
 - `map.districts` in the map file becomes `districtSeeds` (name, type, color, cell
@@ -150,18 +156,71 @@ This refactor also unblocks the M2 rush-hour work — worth doing first, standal
 
 ## 7. Milestones
 
-### G1 — Districts become runtime state *(prerequisite refactor)*
-- [ ] Block lattice + runtime district registry; `map.districts` → `districtSeeds`
-- [ ] Derived `rect`/`anchors` so buildtools/citymesh/terrain keep working unchanged
-- [ ] Type-based demand refactor (§5), testmap converted to type templates
-- [ ] All existing tests green (smoke, curve, browser)
+### G1 — Districts become runtime state *(done 2026-12-26)*
+- [x] Block lattice + runtime district registry (`js/core/districts.js`,
+      `test/districts.test.mjs`); `map.districts` → `districtSeeds`
+      - Lattice lines at **x ≡ 20 (mod 40), z ≡ 0 (mod 40)** (cell (i, j) =
+        `x [20+40i, 60+40i) × z [40j, 40+40j)`) so the map's grids tile
+        street-line to street-line (the doc's own housing example).
+      - Growth meter fields seeded now: `need = 15 + 8·cells.size`.
+- [x] Derived `rect` (cell bbox + 10 m street half-width) so
+      buildtools/citymesh/terrain keep working unchanged; anchors derive in
+      G2 (seeds still declare them). Tests assert every anchor stays outside
+      the 16 m no-build band and that derived rects don't overlap.
+- [x] Type-based demand refactor (§5), testmap converted to type templates
+      - Rate = outgoing rate per SOURCE, split among resolved targets:
+        portal spawn totals preserved exactly; resident-side totals rise
+        where only one district of a type had entries before (freight
+        0.025 → 0.05, housing leaving-town 0.04 → 0.08) — intended: more
+        districts of a type = more demand pressure (G3 feeds on this).
+      - `toType` carried on routes/waiting cars → bubbles icon from type,
+        buildings render from `d.type` (no name substrings anywhere).
+- [x] Map reworked onto the lattice so growth streets can connect:
+      Commercial verticals 80/120/160 → 60/100/140 (−20 m), Industrial dirt
+      grid respaced 30 m → 40 m pitch (z −40/−10/20 → −40/0/40; district
+      grows 20 m south). All four districts now tile the lattice; `rect`
+      fully derived (testmap v5).
+- [x] All existing tests green (smoke, curve, buildtool, markings, houses,
+      cars, browser E2E — coordinates/costs updated for the shifted map;
+      new stress run clean).
 
-### G2 — The growth engine
-- [ ] `economy.js` per-district arrival tally; `js/core/growth.js` meter + tick
-- [ ] `tryGrow`: cells annexing, locked street extension, anchor re-registration
-- [ ] Terrain flatten update + ground regen (measure the hitch), zone/building rebuild
-- [ ] Caps (12 cells/district, pause-on-gridlock)
-- [ ] Node test: deterministic seed → deterministic growth sequence
+### G2 — The growth engine *(done 2026-12-26; one-block map included)*
+- [x] `economy.js` per-district arrival tally (`econ.arrivals` Map, drained
+      by growth; portal visitors count — ambient self-loops don't, an
+      unconnected district must not grow on its own loops) + per-destination-
+      node tally (`econ.nodeArrivals`) so growth knows which anchor the
+      traffic came through; `js/core/growth.js` meter + `growthTick`
+      (every 2 s, staggered)
+- [x] `tryGrow`: cells annexing, locked street extension (border gaps are
+      computed per lattice line — shared edges / coincidental streets are
+      subtracted, new spans T-junction onto the existing street ends),
+      anchor re-registration via `deriveAnchors` + `ensureAnchors`
+- [x] Terrain flatten update + ground regen, zone/building rebuild: growth
+      mutates the registry + network in the sim, then `hooks.onGrow` fires;
+      main.js rebuilds graph/roads/ground/zones/buildings synchronously
+      (rare event, no hitch measured in the browser test) — building
+      placement is now seeded per position so rebuilds don't reshuffle
+      existing buildings
+- [x] Caps (12 cells/district, pause-on-gridlock: >30% of the district's
+      fleet crawling for 2+ growth ticks pauses growth; banked arrivals
+      survive the pause; landlocked districts pin their meter)
+- [x] Node test: deterministic seed → deterministic growth sequence
+      (`test/growth.test.mjs`: rng-injected `createGrowth`, explicit-cell
+      test map; asserts meter math, cap, landlock, no-roads rule, pause)
+- [x] One-block map (map rework): seeds declare only name/type/color —
+      starting cells are DRAWN RANDOMLY from the buildable lattice
+      (terrain-checked via `cellFits`: not water/steep/river/highway
+      corridor), kept **≥ `MIN_SEED_DIST` = 4 cells (160 m) apart between
+      cell centres** — euclidean, so rings never touch corners and stay
+      ≥ 120 m apart, leaving the player room to connect them. Each session
+      starts a different city. `?seed=N` on the URL pins the layout for
+      tests/bug reports. Streets per seed are a derived 4-line ring;
+      anchors derive west/east at row centres; growth extends the ring
+      cell by cell.
+- [x] Browser test: build drags are planned at runtime from the live
+      registry (in-page `validateSegment` + exported `validateAll`), forced
+      arrivals exercise the full growth cascade (graph, roads, terrain,
+      zones, buildings) with zero console errors
 
 ### G3 — Budding new districts
 - [ ] Spiral site search + seedDistrict (streets, anchors, residents)

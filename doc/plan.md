@@ -3,11 +3,12 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + M1.6 (drawing/rendering pass) done** · Last updated: 2026-12-23
+Status: **M1 + M1.5 + M1.6 + M2/G1–G2 (growth engine, one-block map) done** · Last updated: 2026-12-26
 
-> Next up: **Growing Districts** (planned) — districts start as one-block seeds and
-> grow with delivered traffic; landlocked districts bud new ones. Design + milestones
-> in [growth.md](growth.md). Its G1 demand refactor is a prerequisite for M2.
+> Next up: **Growing Districts** (in progress) — G1 (block lattice, runtime
+> district registry, type-based demand) and G2 (growth engine + one-block
+> randomly-placed map) are done; G3 (budding new districts) is next.
+> Design + milestones in [growth.md](growth.md).
 > Cross-game research on road systems: [research-road-systems.md](research-road-systems.md).
 
 ## Implementation status
@@ -257,6 +258,86 @@ building factory, applied to the fleet:
   paint stripes / liveries, rooftop cargo boxes, trailer colors + brand
   panels, two-tone vans, EV light bar. Fleet cars seed from `car.id`, parked
   and waiting cars from their position — stable frame to frame.
+
+### M2/G1 — Districts become runtime state (done 2026-12-26)
+
+The prerequisite refactor from [growth.md](growth.md) (design decisions live
+there; details below are the G1 implementation record):
+
+- **`js/core/districts.js` (new, pure JS, `test/districts.test.mjs`)** —
+  block lattice + registry. Cell `(i, j)` spans `x [20+40i, 60+40i) ×
+  z [40j, 40j+40)`: lattice lines at **x ≡ 20 (mod 40), z ≡ 0 (mod 40)** —
+  the origin is chosen so the map's district grids tile street-line to
+  street-line (housing streets at −140/−100/−60 × −160/−120/−80). Districts
+  hold `cells` (lattice keys), a **derived `rect`** (`bbox(cells)` + 10 m
+  street half-width), derived `anchors`, and the growth meter
+  (`need = 15 + 8·cells`). `map.districts` → **`districtSeeds`**.
+- **Map reworked to the lattice (testmap v5):** Commercial's verticals moved
+  20 m west (80/120/160 → 60/100/140) and Industrial's dirt grid respaced
+  from 30 m to the 40 m pitch (z −40/−10/20 → −40/0/40, district grows 20 m
+  south) so **all four districts tile the lattice** — the growth engine can
+  extend streets that actually connect to existing ones. After the shift,
+  `rect` is fully derived (no grandfathered rects) and every anchor provably
+  stays outside the buildtools 16 m no-build band (asserted in the tests).
+- **Type-based demand (growth.md §5):** map demand entries are TYPE
+  TEMPLATES (`fromType`/`toType` match districts by type; `from`/`to` stay
+  concrete for portals; `self: true` = ambient self-loop).
+  `resolveRoutes(templates, districts, portals)` (demand.js, exported) expands
+  them into concrete routes against the live registry. **Rate semantics: the
+  template rate is the outgoing rate PER SOURCE, split equally among its
+  resolved targets** — portal spawn totals (the only source of new cars) are
+  preserved exactly; resident-side totals rise where today only one district
+  of a type had an entry (freight 0.025 → 0.05, housing leaving-town
+  0.04 → 0.08) because every district of the type now emits the template
+  rate. Waiting cars + routes carry `toType` so bubbles icon without name
+  substrings (`kindForDest` is now a fallback only; buildings render from
+  `d.type` — shopping dresses commercial-style until M3).
+
+### M2/G2 — The growth engine + one-block map (done 2026-12-26)
+
+- **`js/core/growth.js` (new, pure JS, `test/growth.test.mjs`)** — every 2 s
+  per district: drain `econ.arrivals` into the growth meter
+  (`need = 15 + 8·cells`, filled only by cross-boundary arrivals — ambient
+  self-loops never grow a district), and grow when full:
+  - **Annex**: a 4-adjacent unowned cell that passes `cellFits` (buildable
+    land: not water/river/steep/corridor) and the **no-roads rule** (the
+    cell's interior, shrunk by the widest road half-width, must be clear —
+    the city deforms around the player network instead of deleting it).
+    Preference goes to the side of the busiest anchor (via
+    `econ.nodeArrivals`), tie-broken by the seeded rng.
+  - **Streets**: the annexed cell's border gaps are computed per lattice
+    line (existing coverage subtracted, so shared edges and coincidental
+    streets aren't duplicated) and added through the normal locked
+    `buildFromLines` path.
+  - **Anchors**: re-derived (west/east outer streets at row centres) and
+    re-registered via `ensureAnchors`; `rect` re-derived; `need` re-scaled.
+  - **Caps**: 12 cells/district; growth pauses while >30 % of the
+    district's fleet crawls (`car.stuckT`, sustained 2+ ticks; banked
+    arrivals survive the pause); landlocked districts pin their meter.
+- **Determinism**: `createGrowth(districts, rng)` takes an injected rng; the
+  Node test replays the full growth sequence deterministically.
+- **Render cascade**: growth mutates the registry + network in the sim, then
+  `hooks.onGrow` fires once per tick; `main.js` rebuilds graph, roads,
+  ground mesh + flat zones (`citymesh.refreshDistricts`), buildings
+  (`createBuildings(...).rebuild`), tree heights, parked cars, and toasts
+  ("Housing North grew — new blocks on the map"). Building placement is now
+  seeded per position, so rebuilds re-place the same buildings and only ADD
+  new ones in the annexed cells.
+- **One-block map (`testmap.js` v6)**: seeds declare only `name/type/color`;
+  starting cells are drawn randomly from the buildable lattice each session,
+  kept **≥ 4 cells (160 m) apart between cell centres** (euclidean,
+  `MIN_SEED_DIST` — rings stay ≥ 120 m apart and never touch corners), so
+  every run starts a different city with room to connect the seeds.
+  `?seed=N` pins the layout (tests + bug reports). Streets per seed: a
+  derived 4-line ring around the cell; anchors: 2, on the west/east ring
+  streets at row centres. Node smoke §3 runs the connect-and-earn flow on
+  an explicit deterministic mini-map; §3b asserts the real map's isolated
+  city (ambient loops + waiting portal visitors).
+- **Browser E2E**: build drags are planned at runtime from the live
+  registry (in-page import of `validateSegment` + the now-exported
+  `buildtools.validateAll`), and forced arrivals exercise the whole growth
+  cascade headlessly (cell annexed, streets built, render rebuilt, zero
+  console errors).
 
 ---
 
@@ -675,7 +756,9 @@ traffic state → citymesh/vehicles (interpolated every frame)
   bubble visibility), all suites green
 
 ### M2 — The city lives
-- [ ] Growth: growing districts per [growth.md](growth.md) (G1–G4)
+- [x] Growth: growing districts per [growth.md](growth.md) — G1 (lattice +
+      registry + type demand) and G2 (growth engine, one-block map) done;
+      G3 budding + G4 feedback/balance remain
 - [ ] Demand generation + in-game clock + rush hour curve
 - [ ] Intersections: priority rules → adaptive lights
 - [ ] Economy payouts, HUD stats

@@ -8,10 +8,12 @@ import { createFleet, trafficStep, findLeader } from '../js/core/traffic.js';
 import { createDemand, demandTick, seedResidents } from '../js/core/demand.js';
 import { createEconomy, onTrip } from '../js/core/economy.js';
 import { TEST_MAP } from '../js/data/maps/testmap.js';
+import { createDistricts } from '../js/core/districts.js';
 
+const districts = createDistricts(TEST_MAP);
 const net = createNetwork();
 buildFromLines(net, TEST_MAP.lines);
-ensureAnchors(net, [...TEST_MAP.districts, ...(TEST_MAP.extraAnchors ?? [])]);
+ensureAnchors(net, [...districts.anchorHolders(), ...(TEST_MAP.extraAnchors ?? [])]);
 const graph = buildGraph(net);
 
 // controlled node positions for distance checks

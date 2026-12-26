@@ -31,7 +31,10 @@ import { ribbonGeometry, ROUGH_AMP } from '../render/citymesh.js';
 
 // full build validation: topology + terrain + buildings + district interiors.
 // pts is the polyline to build (2 points = straight, more = curve samples).
-function validateAll(net, pts, type, buildings, districtRects) {
+// full build validation for sampled points: locked crossings (already in
+// `pts` via validatePath), water/steepness, district no-build band and
+// building obstacles. Exported for tests/tooling.
+export function validateAll(net, pts, type, buildings, districtRects) {
   const v = validatePath(net, pts, type);
   if (!v.ok) return v;
   for (const p of pts) {

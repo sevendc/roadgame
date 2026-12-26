@@ -8,6 +8,11 @@
 //     the demand entries that originate in the district they are currently in
 //     (weighted by rate). A trip TO a portal despawns the car on arrival —
 //     leaving town is the only way cars disappear.
+// G1 (doc/growth.md §5): demand entries in the map are TYPE TEMPLATES —
+// they reference district TYPES (fromType/toType), not names, so demand
+// serves districts that don't exist at map-load (G3 budding). resolveRoutes()
+// below expands the templates into concrete routes against the live district
+// registry; everything downstream works on concrete routes exactly as before.
 // Pure JS. See doc/plan.md §4.2.
 
 import { pickVehicleType, VEHICLE_TYPES } from '../data/vehicles.js';
@@ -15,26 +20,65 @@ import { ROAD_TYPES, laneOffset } from '../data/roads.js';
 import { samplePath, projectPointPath } from './math2d.js';
 import { findRoute } from './pathfinding.js';
 import { spawnCar, despawn } from './traffic.js';
+import { createDistricts } from './districts.js';
 
 const MAX_CARS = 350;      // hard cap for perf
 const MAX_WAITING = 60;    // cap on queued retry trips
 const MAX_WAIT_CARS = 40;  // cap on visible waiting cars
 
-export function createDemand(map) {
+export function createDemand(map, districts = createDistricts(map)) {
   const portalNames = new Set((map.extraAnchors ?? []).map((e) => e.name));
+  const distList = districts.list.map((d) => ({ name: d.name, type: d.type }));
   return {
-    routes: (map.demand ?? []).map((d) => ({
-      from: d.from, to: d.to, rate: d.rate, types: { ...d.types },
-      t: Math.random() * (1 / d.rate), // stagger first spawns
-    })),
+    routes: resolveRoutes(map.demand ?? [], distList, portalNames),
     portals: portalNames,
-    districtNames: (map.districts ?? []).map((d) => d.name),
+    districtNames: distList.map((d) => d.name),
     waiting: [],   // portal demand that couldn't route yet (retry + visible car)
     waitingCars: [], // visual projection of the waiting queue (for renderers)
     retryT: 1.0,
     unserved: 0,   // lifetime count of dropped demand (no route)
     waitingCount: 0,
   };
+}
+
+// Expand type templates into concrete routes against the district registry.
+//   - `from`/`to` stay concrete (portal names; or a portal target for
+//     leaving-town trips); `fromType`/`toType` match districts by type.
+//   - `self: true` pairs each source district with itself (ambient loops).
+//   - Rate semantics: the template rate is the outgoing rate PER SOURCE;
+//     each source splits it equally among its resolved targets, so adding a
+//     new district of a type gives it a share instead of multiplying traffic
+//     (growth.md §5: "every district of that type gets a share of the rate").
+//   - Non-self templates with fromType === toType exclude the source itself
+//     (same-district trips are what `self: true` is for).
+// Every route carries `toType` (the target's district type, or 'highway' for
+// portal targets) so renderers can icon it without name substrings.
+export function resolveRoutes(templates, districts, portalNames) {
+  const typeOf = new Map(districts.map((d) => [d.name, d.type]));
+  const routes = [];
+  for (const tpl of templates) {
+    const sources = tpl.from
+      ? [tpl.from]
+      : districts.filter((d) => d.type === tpl.fromType).map((d) => d.name);
+    const sharedTargets = tpl.self
+      ? null
+      : tpl.to
+        ? [tpl.to]
+        : districts.filter((d) => d.type === tpl.toType).map((d) => d.name);
+    for (const from of sources) {
+      const targets = tpl.self ? [from] : sharedTargets.filter((t) => t !== from);
+      if (!targets.length) continue;
+      const rate = tpl.rate / targets.length;
+      for (const to of targets) {
+        routes.push({
+          from, to, rate, types: { ...tpl.types },
+          toType: portalNames.has(to) ? 'highway' : (typeOf.get(to) ?? null),
+          t: Math.random() * (1 / rate), // stagger first spawns
+        });
+      }
+    }
+  }
+  return routes;
 }
 
 // Seed the districts with persistent residents at boot: mostly parked cars
@@ -95,7 +139,7 @@ export function demandTick(dem, net, graph, fleet, dt) {
     r.t -= dt;
     while (r.t <= 0) {
       r.t += 1 / r.rate;
-      trySpawn(dem, net, graph, fleet, r.from, r.to, r.types);
+      trySpawn(dem, net, graph, fleet, r.from, r.to, r.types, null, r.toType);
     }
   }
   // residents wake up and pick their next trip
@@ -108,7 +152,7 @@ export function demandTick(dem, net, graph, fleet, dt) {
       const w = dem.waiting[i];
       w.tries++;
       if (w.tries > 20) { dem.waiting.splice(i, 1); dem.unserved++; continue; }
-      if (trySpawn(dem, net, graph, fleet, w.from, w.to, w.types, w.typeKey)) {
+      if (trySpawn(dem, net, graph, fleet, w.from, w.to, w.types, w.typeKey, w.toType)) {
         dem.waiting.splice(i, 1);
       } else {
         // refresh the parking spot (roads may have been rebuilt under it)
@@ -121,7 +165,7 @@ export function demandTick(dem, net, graph, fleet, dt) {
   dem.waitingCars = dem.waiting
     .filter((w) => w.vis)
     .slice(0, MAX_WAIT_CARS)
-    .map((w) => ({ type: w.typeKey, color: w.vis.color, x: w.vis.x, z: w.vis.z, angle: w.vis.angle, to: w.to }));
+    .map((w) => ({ type: w.typeKey, color: w.vis.color, x: w.vis.x, z: w.vis.z, angle: w.vis.angle, to: w.to, toType: w.toType }));
 }
 
 // Parked residents: after their rest, pick the next trip from the demand
@@ -228,7 +272,7 @@ function weightedPick(options) {
 }
 
 // returns true if the trip was placed (spawned or queued for retry)
-function trySpawn(dem, net, graph, fleet, fromName, toName, types, forceType = null) {
+function trySpawn(dem, net, graph, fleet, fromName, toName, types, forceType = null, toType = null) {
   if (fleet.cars.length >= MAX_CARS) return true; // drop silently at cap
   const fromKeys = net.anchors.get(fromName);
   const toKeys = net.anchors.get(toName);
@@ -245,7 +289,7 @@ function trySpawn(dem, net, graph, fleet, fromName, toName, types, forceType = n
     if (dem.waiting.length < MAX_WAITING) {
       const slot = dem.waiting.length;
       dem.waiting.push({
-        from: fromName, to: toName, types, typeKey, tries: 0,
+        from: fromName, to: toName, types, typeKey, toType, tries: 0,
         vis: parkSpot(graph, fromKeys, slot, typeKey),
       });
     } else {
@@ -263,7 +307,7 @@ function trySpawn(dem, net, graph, fleet, fromName, toName, types, forceType = n
     if (dem.waiting.length < MAX_WAITING) {
       const slot = dem.waiting.length;
       dem.waiting.push({
-        from: fromName, to: toName, types, typeKey, tries: 0,
+        from: fromName, to: toName, types, typeKey, toType, tries: 0,
         vis: parkSpot(graph, fromKeys, slot, typeKey),
       });
     }

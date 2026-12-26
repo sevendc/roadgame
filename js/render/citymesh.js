@@ -25,7 +25,7 @@ function loadTexture(file, repeatX = 1, repeatY = 1, mirrored = false) {
 
 // --- scene setup ---------------------------------------------------------------
 
-export function createCityScene(scene, map) {
+export function createCityScene(scene, districts) {
   // terrain: displaced plane following the height field (dense enough that roads
   // sampled from the same surface never dip under it)
   const SEG = 220, SIZE = 2600;
@@ -75,28 +75,57 @@ export function createCityScene(scene, map) {
   // terrain dips into the river/lake channels (see render/water.js)
   const water = createWater(scene, { size: SIZE, level: waterLevel() });
 
-  // district zones (translucent patches that follow the terrain surface)
-  for (const d of map.districts) {
-    const w = d.rect.maxX - d.rect.minX, h = d.rect.maxZ - d.rect.minZ;
-    const zoneCx = (d.rect.minX + d.rect.maxX) / 2;
-    const zoneCz = (d.rect.minZ + d.rect.maxZ) / 2;
-    const geo = new THREE.PlaneGeometry(w, h, 16, 16);
-    geo.rotateX(-Math.PI / 2);
-    const p = geo.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      p.setY(i, groundHeight(p.getX(i) + zoneCx, p.getZ(i) + zoneCz) + 0.08);
-    }
-    geo.computeVertexNormals();
-    const zone = new THREE.Mesh(
-      geo,
-      new THREE.MeshLambertMaterial({ color: d.color, transparent: true, opacity: 0.3, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide })
-    );
-    zone.position.set(zoneCx, 0, zoneCz);
-    scene.add(zone);
+  // district zones (translucent patches that follow the terrain surface) —
+  // rebuilt whenever districts grow (G2) or the ground is re-displaced
+  const zoneParts = [];
+  function buildZones(ds) {
+    for (const d of ds.list) {
+      const w = d.rect.maxX - d.rect.minX, h = d.rect.maxZ - d.rect.minZ;
+      const zoneCx = (d.rect.minX + d.rect.maxX) / 2;
+      const zoneCz = (d.rect.minZ + d.rect.maxZ) / 2;
+      const geo = new THREE.PlaneGeometry(w, h, 16, 16);
+      geo.rotateX(-Math.PI / 2);
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        p.setY(i, groundHeight(p.getX(i) + zoneCx, p.getZ(i) + zoneCz) + 0.08);
+      }
+      geo.computeVertexNormals();
+      const zone = new THREE.Mesh(
+        geo,
+        new THREE.MeshLambertMaterial({ color: d.color, transparent: true, opacity: 0.3, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide })
+      );
+      zone.position.set(zoneCx, 0, zoneCz);
+      scene.add(zone);
 
-    const label = makeLabel(d.name);
-    label.position.set((d.rect.minX + d.rect.maxX) / 2, 3, d.rect.minZ - 8);
-    scene.add(label);
+      const label = makeLabel(d.name);
+      label.position.set((d.rect.minX + d.rect.maxX) / 2, 3, d.rect.minZ - 8);
+      scene.add(label);
+      zoneParts.push({ zone, label });
+    }
+  }
+  buildZones(districts);
+
+  // growth hook (G2): re-displace the ground from the updated flat zones,
+  // re-register its surface, then rebuild the zone patches on top
+  function refreshDistricts(ds) {
+    const pos = groundGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const h = heightField(pos.getX(i), pos.getZ(i));
+      samples[i] = h;
+      pos.setY(i, h);
+    }
+    setGroundGrid(SIZE, SEG, samples);
+    groundGeo.computeVertexNormals();
+    for (const { zone, label } of zoneParts) {
+      scene.remove(zone);
+      zone.geometry.dispose();
+      zone.material.dispose();
+      scene.remove(label);
+      label.material.map.dispose();
+      label.material.dispose();
+    }
+    zoneParts.length = 0;
+    buildZones(ds);
   }
 
   createMountains(scene);
@@ -106,6 +135,7 @@ export function createCityScene(scene, map) {
     update(dt) {
       water.update(dt); // advances wave/ripple time uniforms
     },
+    refreshDistricts,
   };
 }
 
@@ -866,7 +896,7 @@ export function disposeRoads(scene, built) {
 
 // --- trees -----------------------------------------------------------------------
 
-export function createTrees(scene, net, map) {
+export function createTrees(scene, net, districts) {
   const rand = mulberry32(4242);
   const trees = []; // { x, z, y, s, kind, hidden }
   for (let i = 0; i < 2600 && trees.length < 420; i++) {
@@ -876,7 +906,7 @@ export function createTrees(scene, net, map) {
     if (h < 0.3 || h > 22 || isWater(x, z)) continue;
     // not inside (or near) districts
     let inDistrict = false;
-    for (const d of map.districts) {
+    for (const d of districts.list) {
       const r = d.rect;
       if (x > r.minX - 10 && x < r.maxX + 10 && z > r.minZ - 10 && z < r.maxZ + 10) { inDistrict = true; break; }
     }
@@ -955,9 +985,16 @@ export function createTrees(scene, net, map) {
     if (leaf.instanceColor) leaf.instanceColor.needsUpdate = true;
   }
 
+  // after terrain changes (district growth re-displaces the ground), trees
+  // outside the changed zones may float/sink — re-sample their ground height
+  function refresh() {
+    for (const t of trees) t.y = groundHeight(t.x, t.z);
+    update(net);
+  }
+
   update(net);
   scene.add(new THREE.Group()); // placeholder no-op (keep API shape)
-  return { update };
+  return { update, refresh };
 }
 
 // --- district buildings -----------------------------------------------------------
@@ -967,62 +1004,86 @@ export function createTrees(scene, net, map) {
 // returns per-building part lists. Parts are merged into InstancedMesh pools
 // keyed by (geometry, material), so the whole city is a handful of draw calls.
 
-export function createBuildings(scene, map, net) {
-  const rand = mulberry32(90210);
-  const buildings = []; // { x, z, rot, parts }
+export function createBuildings(scene, districts, net) {
   const spots = []; // obstacle registry for build validation
+  let meshes = [];  // InstancedMesh pools from the last assemble
 
-  // candidate spots on a grid inside each district, away from streets
-  map.districts.forEach((d, di) => {
-    const r = d.rect;
-    const kind = d.name.includes('Housing') ? 'housing'
-      : d.name.includes('Commercial') ? 'commercial' : 'industrial';
-    for (let gx = r.minX + 10; gx < r.maxX - 8; gx += 14) {
-      for (let gz = r.minZ + 10; gz < r.maxZ - 8; gz += 14) {
-        const x = gx + (rand() - 0.5) * 5, z = gz + (rand() - 0.5) * 5;
-        const rot = rand() < 0.5 ? 0 : Math.PI / 2;
-        // deterministic per-building seed from its position (+ district)
-        const seed = (Math.imul(Math.round(x * 8) | 0, 0x27d4eb2d)
-          ^ Math.imul(Math.round(z * 8) | 0, 0x9e3779b1)
-          ^ Math.imul(di + 1, 0x85ebca6b)) >>> 0;
-        let spec;
-        if (kind === 'housing') {
-          const roll = rand();
-          if (roll < 0.45) spec = createBuilding('cottage', { w: 4.2 + rand() * 1.6, l: 5 + rand() * 2 }, seed);
-          else if (roll < 0.75) spec = createBuilding('ranch', { w: 5.5 + rand() * 1.5, l: 7 + rand() * 1.5, h: 3 + rand() * 0.5 }, seed);
-          else spec = createBuilding('townhouse', { w: 4.8 + rand() * 1.2, l: 5.5 + rand() * 1, h: 5.2 + rand() * 2.4 }, seed);
-        } else if (kind === 'commercial') {
-          spec = createBuilding('commercial', { w: 9 + rand() * 6, l: 9 + rand() * 6, h: 8 + rand() * 8 }, seed);
-        } else {
-          spec = createBuilding('industrial', { w: 11 + rand() * 8, l: 10 + rand() * 4, h: 7 + rand() * 4 }, seed);
-        }
-        const fp = spec.footprint;
-        // axis-aligned half extents (rot is only ever 0 or 90°)
-        const ex = (rot ? fp.l : fp.w) / 2, ez = (rot ? fp.w : fp.l) / 2;
-        // keep the footprint clear of every street corridor: no building may
-        // overlap a road ribbon (grown by a small margin), so roads that run
-        // along existing streets — or their extensions — always stay buildable
-        let near = false;
-        for (const seg of net.segments.values()) {
-          const half = roadWidth(ROAD_TYPES[seg.type]) / 2 + 0.4;
-          for (let k = 0; k < seg.pts.length - 1; k++) {
-            if (segHitsRect(seg.pts[k], seg.pts[k + 1], x, z, ex + half, ez + half)) {
-              near = true; break;
-            }
-          }
-          if (near) break;
-        }
-        if (near) continue;
-        buildings.push({ x, z, rot, parts: spec.parts });
-        // obstacle registry: rect test in buildtools (r kept as a coarse
-        // circle fallback for anything still reading it)
-        spots.push({ x, z, ex, ez, r: Math.max(fp.w, fp.l) * 0.75 + 2.5 });
-      }
+  function assemble(ds, n) {
+    // dispose the previous pools (geometries/materials are per-assemble)
+    for (const mesh of meshes) {
+      scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
     }
-  });
+    meshes = [];
+    spots.length = 0;
 
-  assembleBuildings(scene, buildings);
-  return { spots };
+    const buildings = []; // { x, z, rot, parts }
+    // candidate spots on a grid inside each district, away from streets
+    ds.list.forEach((d, di) => {
+      const r = d.rect;
+      // building style comes from the district TYPE (G1: no name substrings);
+      // shopping is dressed commercial-style until the M3 maps need it
+      const kind = d.type === 'housing' ? 'housing'
+        : (d.type === 'commercial' || d.type === 'shopping') ? 'commercial'
+        : 'industrial';
+      for (let gx = r.minX + 10; gx < r.maxX - 8; gx += 14) {
+        for (let gz = r.minZ + 10; gz < r.maxZ - 8; gz += 14) {
+          // deterministic per-building seed from its position (+ district):
+          // every random choice below draws from THIS building's own rng, so
+          // a growth rebuild re-places the same buildings and only ADDS new
+          // ones in the annexed cells (G2)
+          const x0 = gx, z0 = gz;
+          const brand = mulberry32((Math.imul(Math.round(x0 * 8) | 0, 0x27d4eb2d)
+            ^ Math.imul(Math.round(z0 * 8) | 0, 0x9e3779b1)
+            ^ Math.imul(di + 1, 0x85ebca6b)) >>> 0);
+          const x = x0 + (brand() - 0.5) * 5, z = z0 + (brand() - 0.5) * 5;
+          const rot = brand() < 0.5 ? 0 : Math.PI / 2;
+          const seed = (Math.imul(Math.round(x * 8) | 0, 0x27d4eb2d)
+            ^ Math.imul(Math.round(z * 8) | 0, 0x9e3779b1)
+            ^ Math.imul(di + 1, 0x85ebca6b)) >>> 0;
+          let spec;
+          if (kind === 'housing') {
+            const roll = brand();
+            if (roll < 0.45) spec = createBuilding('cottage', { w: 4.2 + brand() * 1.6, l: 5 + brand() * 2 }, seed);
+            else if (roll < 0.75) spec = createBuilding('ranch', { w: 5.5 + brand() * 1.5, l: 7 + brand() * 1.5, h: 3 + brand() * 0.5 }, seed);
+            else spec = createBuilding('townhouse', { w: 4.8 + brand() * 1.2, l: 5.5 + brand() * 1, h: 5.2 + brand() * 2.4 }, seed);
+          } else if (kind === 'commercial') {
+            spec = createBuilding('commercial', { w: 9 + brand() * 6, l: 9 + brand() * 6, h: 8 + brand() * 8 }, seed);
+          } else {
+            spec = createBuilding('industrial', { w: 11 + brand() * 8, l: 10 + brand() * 4, h: 7 + brand() * 4 }, seed);
+          }
+          const fp = spec.footprint;
+          // axis-aligned half extents (rot is only ever 0 or 90°)
+          const ex = (rot ? fp.l : fp.w) / 2, ez = (rot ? fp.w : fp.l) / 2;
+          // keep the footprint clear of every street corridor: no building may
+          // overlap a road ribbon (grown by a small margin), so roads that run
+          // along existing streets — or their extensions — always stay buildable
+          let near = false;
+          for (const seg of n.segments.values()) {
+            const half = roadWidth(ROAD_TYPES[seg.type]) / 2 + 0.4;
+            for (let k = 0; k < seg.pts.length - 1; k++) {
+              if (segHitsRect(seg.pts[k], seg.pts[k + 1], x, z, ex + half, ez + half)) {
+                near = true; break;
+              }
+            }
+            if (near) break;
+          }
+          if (near) continue;
+          buildings.push({ x, z, rot, parts: spec.parts });
+          // obstacle registry: rect test in buildtools (r kept as a coarse
+          // circle fallback for anything still reading it)
+          spots.push({ x, z, ex, ez, r: Math.max(fp.w, fp.l) * 0.75 + 2.5 });
+        }
+      }
+    });
+
+    meshes = assembleBuildings(scene, buildings);
+  }
+
+  assemble(districts, net);
+  // growth rebuild: same spots array identity (buildtools reads it live)
+  return { spots, rebuild: (ds, n) => { assemble(ds, n); return spots; } };
 }
 
 // Segment vs axis-aligned rectangle intersection (Liang–Barsky slab clip).
@@ -1102,6 +1163,7 @@ function assembleBuildings(scene, buildings) {
   }
 
   const m = new THREE.Matrix4(), col = new THREE.Color();
+  const out = [];
   for (const { geo, def, list } of pools.values()) {
     const mesh = new THREE.InstancedMesh(geo, def.mat, list.length);
     mesh.count = list.length;
@@ -1116,5 +1178,7 @@ function assembleBuildings(scene, buildings) {
     });
     if (def.tint && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     scene.add(mesh);
+    out.push(mesh);
   }
+  return out;
 }

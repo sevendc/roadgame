@@ -13,7 +13,9 @@ import { groundHeight } from '../core/terrain.js';
 const MAX_BUBBLES = 26;      // global cap on simultaneous bubbles
 const HEIGHT_ABOVE_GROUND = 3.4;
 
-// map a demand destination name to a bubble icon kind
+// map a demand destination name to a bubble icon kind — used as a FALLBACK
+// only; waiting cars carry their resolved `toType` from the demand registry
+// (G1: no name substrings in the sim, see doc/growth.md §5)
 export function kindForDest(name) {
   if (!name) return null;
   if (name.includes('Housing')) return 'housing';
@@ -253,7 +255,7 @@ export function createBubbles(scene) {
       }
     }
     for (const w of waitingCars) {
-      const kind = kindForDest(w.to);
+      const kind = w.toType ?? kindForDest(w.to);
       if (kind) {
         desired.push({ kind, x: w.x, z: w.z, y: groundHeight(w.x, w.z) + HEIGHT_ABOVE_GROUND });
       }

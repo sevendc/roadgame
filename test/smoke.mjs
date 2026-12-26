@@ -7,7 +7,8 @@ import { createFleet, trafficStep, spawnCar, repairFleet, reconsiderRoutes } fro
 import { createDemand, demandTick, seedResidents } from '../js/core/demand.js';
 import { createEconomy, onTrip, incomePerMin } from '../js/core/economy.js';
 import { VEHICLE_TYPES } from '../js/data/vehicles.js';
-import { TEST_MAP } from '../js/data/maps/testmap.js';
+import { TEST_MAP, createMapNetwork } from '../js/data/maps/testmap.js';
+import { createDistricts } from '../js/core/districts.js';
 
 let failures = 0;
 function check(name, cond) {
@@ -59,43 +60,60 @@ function check(name, cond) {
   check('route through junction', r && r.edges.length === 1);
 }
 
-// --- 3. test map: districts + anchors + flow --------------------------------
+// --- 3. seed districts: connect + earn on a synthetic two-district map -------
+// (the real map's seeds place their cells randomly, so the coordinate-driven
+// flow runs on an explicit, deterministic mini map: two one-cell districts
+// two cells apart, plus a portal on its own highway)
 {
+  const mini = {
+    extraAnchors: [{ name: 'Portal', anchors: [{ x: 500, z: 20 }] }],
+    districtSeeds: [
+      { name: 'D1', type: 'housing', color: 0xe8c46a, cells: [[0, 0]] },
+      { name: 'D2', type: 'commercial', color: 0x5fb0a5, cells: [[3, 0]] },
+    ],
+    demand: [
+      { from: 'Portal', toType: 'housing', rate: 0.1, types: { cityCar: 1 } },
+      { fromType: 'housing', toType: 'commercial', rate: 0.09, types: { cityCar: 1 } },
+      { fromType: 'commercial', toType: 'housing', rate: 0.09, types: { cityCar: 1 } },
+      { fromType: 'housing', self: true, rate: 0.05, types: { cityCar: 1 } },
+      { fromType: 'commercial', self: true, rate: 0.03, types: { cityCar: 1 } },
+      { fromType: 'housing', to: 'Portal', rate: 0.05, types: { cityCar: 1 } },
+      { fromType: 'commercial', to: 'Portal', rate: 0.03, types: { cityCar: 1 } },
+    ],
+    lines: [{ a: { x: 400, z: 20 }, b: { x: 600, z: 20 }, type: 'highway', locked: true }],
+  };
+  const reg = createDistricts(mini);
   const net = createNetwork();
-  buildFromLines(net, TEST_MAP.lines);
-  ensureAnchors(net, [...TEST_MAP.districts, ...(TEST_MAP.extraAnchors ?? [])]);
-  check('map anchors registered', net.anchors.get('Housing North').length === 3 && net.anchors.get('Industrial').length === 4);
+  buildFromLines(net, [...reg.lines, ...mini.lines]);
+  ensureAnchors(net, [...reg.anchorHolders(), ...mini.extraAnchors]);
+  check('mini anchors registered (2 per district + portal)',
+    net.anchors.get('D1').length === 2 && net.anchors.get('D2').length === 2 && net.anchors.get('Portal').length === 1);
 
-  // before connecting: no route housing → commercial
+  // before connecting: no route housing → commercial (2 empty cells between)
   let graph = buildGraph(net);
   const veh = VEHICLE_TYPES.cityCar;
-  const noRoute = findRoute(graph, veh, net.anchors.get('Housing North')[0], net.anchors.get('Commercial')[0]);
+  const noRoute = findRoute(graph, veh, net.anchors.get('D1')[0], net.anchors.get('D2')[0]);
   check('no route before districts are connected', noRoute === null);
 
-  // ambient circulation: route between two anchors of the SAME district
-  const amb = findRoute(graph, veh, net.anchors.get('Housing North')[0], net.anchors.get('Housing North')[1]);
-  check('ambient intra-district route exists', !!amb);
+  // ambient circulation: route between the two anchors of the SAME district
+  const amb = findRoute(graph, veh, net.anchors.get('D1')[0], net.anchors.get('D1')[1]);
+  check('ambient intra-district route exists (around the stub ring)', !!amb);
 
-  // player builds a connecting street: (-60,-120) → (80,-120), then down to the Commercial anchor
-  const a = { x: -60, z: -120 }, b = { x: 80, z: -120 };
+  // player builds the connecting street: D1's east anchor (60,20) → D2's west anchor (140,20)
+  const a = { x: 60, z: 20 }, b = { x: 140, z: 20 };
   const v = validateSegment(net, a, b, 'street');
-  check('connect build is valid and costs 1120', v.ok && v.cost === 1120);
+  check('connect build is valid and costs 640', v.ok && v.cost === 640);
   addSegment(net, { pts: [a, b], type: 'street', costPaid: v.cost });
-  addSegment(net, { pts: [{ x: 80, z: -120 }, { x: 80, z: -40 }], type: 'street', costPaid: 640 });
   graph = buildGraph(net);
 
-  const route = findRoute(graph, veh, net.anchors.get('Housing North')[0], net.anchors.get('Commercial')[0]);
+  const route = findRoute(graph, veh, net.anchors.get('D1')[0], net.anchors.get('D2')[0]);
   check('route exists after connecting', !!route);
-
-  // route housing → industrial (needs a different player road)
-  const r2 = findRoute(graph, veh, net.anchors.get('Housing North')[0], net.anchors.get('Industrial')[0]);
-  check('no route housing → industrial yet', r2 === null);
 
   // run demand + traffic for 30 sim-seconds (residents seeded like the real game)
   const fleet = createFleet();
-  const dem = createDemand(TEST_MAP);
+  const dem = createDemand(mini, reg);
   seedResidents(dem, net, graph, fleet, 6);
-  const econ = createEconomy(TEST_MAP.budget);
+  const econ = createEconomy(8000);
   let trips = 0;
   const dt = 1 / 30;
   for (let i = 0; i < 30 * 30; i++) {
@@ -103,30 +121,30 @@ function check(name, cond) {
     trafficStep(fleet, graph, dt, { onArrive: (c) => { trips++; onTrip(econ, c, fleet.simT); } });
   }
   check('cars spawned while simulating', fleet.cars.length > 0);
-  check('waiting demand accumulates (unconnected destinations)', dem.waitingCount > 0);
+  check('waiting demand accumulates (unconnected portal visitors)', dem.waitingCount > 0);
 
-  // connect industrial: (20,-40) north to (20,-120), crossing the corridor road
-  addSegment(net, { pts: [{ x: 20, z: -40 }, { x: 20, z: -120 }], type: 'street', costPaid: 640 });
+  // connect the portal: D2's east anchor (180,20) east to the highway end (400,20)
+  addSegment(net, { pts: [{ x: 180, z: 20 }, { x: 400, z: 20 }], type: 'street', costPaid: 1760 });
   graph = buildGraph(net);
   repairFleet(fleet, graph);
-  const r3 = findRoute(graph, VEHICLE_TYPES.boxTruck, net.anchors.get('Industrial')[0], net.anchors.get('Housing North')[0]);
-  check('box truck routes industrial → housing after second connection', !!r3);
+  const r3 = findRoute(graph, veh, net.anchors.get('Portal')[0], net.anchors.get('D1')[0]);
+  check('route portal → housing after second connection', !!r3);
 
   // simulate 90 more sim-seconds with traffic accumulating
-  let jamOk = true;
   for (let i = 0; i < 90 * 30; i++) {
     demandTick(dem, net, graph, fleet, dt);
     trafficStep(fleet, graph, dt, { onArrive: (c) => { trips++; onTrip(econ, c, fleet.simT); } });
   }
   check('trips completed end-to-end', trips > 5);
   check('economy earning', econ.earned > 0 && incomePerMin(econ) > 0);
-  // income policy: only inter-district trips pay (see js/core/economy.js)
+  // income policy: only inter-district trips pay (see js/core/economy.js);
+  // growth feed: arrivals tally fills only for cross-boundary trips
   const econZone = createEconomy(0);
-  const mkCar = (o, d) => ({ veh: { fare: 100 }, spawnT: 0, freeFlowTime: 10, originDistrict: o, destDistrict: d });
-  onTrip(econZone, mkCar('Housing North', 'Housing North'), 10);
-  check('intra-district trips pay nothing', econZone.earned === 0 && econZone.trips === 1);
-  onTrip(econZone, mkCar('Housing North', 'Commercial'), 10);
-  check('cross-district trips pay', econZone.earned > 0);
+  const mkCar = (o, d, node) => ({ veh: { fare: 100 }, spawnT: 0, freeFlowTime: 10, originDistrict: o, destDistrict: d, destNode: node });
+  onTrip(econZone, mkCar('D1', 'D1', 'x'), 10);
+  check('intra-district trips pay nothing and feed no growth', econZone.earned === 0 && econZone.trips === 1 && (econZone.arrivals.get('D1') ?? 0) === 0);
+  onTrip(econZone, mkCar('D1', 'D2', 'n1'), 10);
+  check('cross-district trips pay and tally arrivals', econZone.earned > 0 && econZone.arrivals.get('D2') === 1 && econZone.nodeArrivals.get('n1') === 1);
   // sanity: no NaN positions
   let nan = false;
   for (const c of fleet.cars) if (!Number.isFinite(c.x) || !Number.isFinite(c.z) || !Number.isFinite(c.v)) nan = true;
@@ -135,20 +153,55 @@ function check(name, cond) {
   console.log(`    (fleet=${fleet.cars.length}, trips=${trips}, earned=$${econ.earned}, waiting=${dem.waitingCount}, unserved=${dem.unserved})`);
 }
 
+// --- 3b. the real map: seed registry + isolated-city simulation ----------------
+{
+  const reg = createDistricts(TEST_MAP); // fixed default rng → deterministic layout
+  const net = createMapNetwork(reg);
+  check('map anchors registered (2 per seed district + 2 portals)',
+    reg.list.every((d) => net.anchors.get(d.name).length === 2)
+    && net.anchors.get('Highway North').length === 1 && net.anchors.get('Highway South').length === 1);
+
+  let graph = buildGraph(net);
+  const veh = VEHICLE_TYPES.cityCar;
+  // every one-block district circulates around its own stub ring
+  check('ambient intra-district route exists in every district',
+    reg.list.every((d) => {
+      const keys = net.anchors.get(d.name);
+      return !!findRoute(graph, veh, keys[0], keys[1]);
+    }));
+  check('no route between districts before the player connects them',
+    findRoute(graph, veh, net.anchors.get('Housing North')[0], net.anchors.get('Commercial')[0]) === null);
+
+  // the isolated city still lives: residents loop, portal visitors queue
+  const fleet = createFleet();
+  const dem = createDemand(TEST_MAP, reg);
+  seedResidents(dem, net, graph, fleet, 6);
+  const econ = createEconomy(TEST_MAP.budget);
+  let trips = 0;
+  const dt = 1 / 30;
+  for (let i = 0; i < 30 * 30; i++) {
+    demandTick(dem, net, graph, fleet, dt);
+    trafficStep(fleet, graph, dt, { onArrive: (c) => { trips++; onTrip(econ, c, fleet.simT); } });
+  }
+  check('isolated city: residents circulate', fleet.cars.length > 0);
+  check('isolated city: portal visitors wait with bubbles', dem.waitingCount > 0);
+  let nan = false;
+  for (const c of fleet.cars) if (!Number.isFinite(c.x) || !Number.isFinite(c.z) || !Number.isFinite(c.v)) nan = true;
+  check('isolated city: no NaN car state', !nan);
+  console.log(`    (seeded layout: ${reg.list.map((d) => `${d.name}@[${[...d.cells][0]}]`).join(' ')})`);
+}
+
 // --- 4. map data is grid-aligned (M1.5 regression guard) ----------------------
 {
-  const net = createNetwork();
-  buildFromLines(net, TEST_MAP.lines);
+  const reg = createDistricts(TEST_MAP);
   let misaligned = 0;
-  for (const seg of net.segments.values()) {
-    for (const p of seg.pts) {
-      if (Math.round(p.x) % 10 !== 0 || Math.round(p.z) % 10 !== 0) misaligned++;
-    }
-  }
+  const align = (p) => { if (Math.round(p.x) % 10 !== 0 || Math.round(p.z) % 10 !== 0) misaligned++; };
+  // derived stub streets + the map's own lines
+  for (const l of [...reg.lines, ...TEST_MAP.lines]) { align(l.a); align(l.b); }
   check('all locked map vertices sit on the 10 m grid', misaligned === 0);
-  // anchors too
+  // derived anchors too
   let anchorBad = 0;
-  for (const d of TEST_MAP.districts) {
+  for (const d of reg.list) {
     for (const a of d.anchors) {
       if (a.x % 10 !== 0 || a.z % 10 !== 0) anchorBad++;
     }

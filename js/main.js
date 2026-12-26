@@ -13,6 +13,9 @@ import { createHUD } from './ui/hud.js';
 import { createBuildTools } from './ui/buildtools.js';
 import { createMapNetwork, TEST_MAP } from './data/maps/testmap.js';
 import { buildGraph } from './core/roadgraph.js';
+import { createDistricts } from './core/districts.js';
+import { createGrowth, growthTick } from './core/growth.js';
+import { mulberry32 } from './core/math2d.js';
 import { createFleet, trafficStep, repairFleet } from './core/traffic.js';
 import { createDemand, demandTick, seedResidents } from './core/demand.js';
 import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime } from './core/economy.js';
@@ -45,16 +48,26 @@ scene.add(sun);
 
 // --- game state --------------------------------------------------------------
 const map = TEST_MAP;
-const net = createMapNetwork();
+// every run starts a different city: the district seeds draw their starting
+// cells randomly (clear of water/steeps/corridor). `?seed=N` pins a layout —
+// used by tests and for reproducible bug reports.
+const urlSeed = Number(new URLSearchParams(location.search).get('seed')) || 0;
+const seed = (urlSeed || ((Date.now() * 2654435761) >>> 0)) >>> 0;
+// districts are runtime state on the block lattice (G1, doc/growth.md §3):
+// one registry feeds demand, rendering, terrain and build validation
+const districts = createDistricts(map, mulberry32(seed));
+const net = createMapNetwork(districts);
 let graph = buildGraph(net);
 const econ = createEconomy(map.budget);
 const fleet = createFleet();
-const dem = createDemand(map);
+const dem = createDemand(map, districts);
+// growth engine (G2): delivered arrivals make districts annex adjacent cells
+const growth = createGrowth(districts, mulberry32(seed ^ 0x9e3779b9));
 // persistent residents: districts are populated from the start; new cars only
 // enter via the highway portals (demand model, doc/plan.md §4.2)
 seedResidents(dem, net, graph, fleet, map.residentsPerDistrict ?? 12);
 
-const cityFx = createCityScene(scene, map);
+const cityFx = createCityScene(scene, districts);
 let roads = rebuildRoads(scene, net);
 const vehicles = createVehicleRenderer(scene);
 const bubbles = createBubbles(scene);
@@ -86,14 +99,14 @@ const hud = createHUD((tool) => {
   cam.setBuildMode(tool !== 'select' && tool !== 'bulldoze');
 });
 
-const buildings = createBuildings(scene, map, net);
-const trees = createTrees(scene, net, map);
+const buildings = createBuildings(scene, districts, net);
+const trees = createTrees(scene, net, districts);
 vehicles.setParked(net);
 
 const state = {
   net,
   buildings: () => buildings.spots,
-  districtRects: () => map.districts.map((d) => d.rect),
+  districtRects: () => districts.rects(),
 };
 
 const build = createBuildTools({
@@ -121,6 +134,9 @@ hud.setTool('street');
 window.__game = {
   net,
   scene,
+  seed,
+  districts,
+  buildings: () => buildings.spots,
   get graph() { return graph; },
   fleet,
   econ,
@@ -183,11 +199,28 @@ function frame() {
 
 function stepSim(dt) {
   tickEconomy(econ, dt);
+  // growth may mutate the network (annexed cells add locked streets) — its
+  // onGrow hook rebuilds graph/roads/terrain/buildings synchronously
+  growthTick(growth, dem, net, graph, fleet, econ, dt, { onGrow });
   demandTick(dem, net, graph, fleet, dt);
   trafficStep(fleet, graph, dt, {
     onArrive: (car) => { onTrip(econ, car, fleet.simT); },
     onBlocked: () => {},
   });
+}
+
+// one or more districts grew: rebuild everything that derives from the
+// district state (terrain flats, ground mesh, zones, buildings, roads)
+function onGrow(grown) {
+  graph = buildGraph(net);
+  repairFleet(fleet, graph, net);
+  disposeRoads(scene, roads);
+  roads = rebuildRoads(scene, net);
+  cityFx.refreshDistricts(districts);
+  buildings.rebuild(districts, net);
+  trees.refresh();
+  vehicles.setParked(net);
+  for (const d of grown) hud.toast(`${d.name} grew — new blocks on the map`, false);
 }
 
 window.addEventListener('resize', () => {

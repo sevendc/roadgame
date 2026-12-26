@@ -36,10 +36,57 @@ body.building #app canvas { cursor: crosshair; }
   backdrop-filter: blur(6px);
 }
 
-#topbar .stat { display: flex; gap: 6px; align-items: baseline; color: #9aa7b2; }
+#topbar .stat { display: flex; gap: 6px; align-items: baseline; color: #9aa7b2; white-space: nowrap; }
 #topbar .stat b { color: #f2f5f7; font-size: 14px; font-variant-numeric: tabular-nums; }
 #topbar .stat b.low { color: #ff6a5a; }
 #topbar .stat b.warn { color: #ffb44d; }
+
+/* simulation speed controls: pause / play / 4× fast-forward */
+#timectl { display: flex; gap: 4px; align-items: center; padding-left: 4px; border-left: 1px solid rgba(255,255,255,0.08); pointer-events: auto; }
+#timectl button {
+  background: rgba(40, 52, 64, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #cdd6dd;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#timectl button:hover { background: rgba(40, 52, 64, 0.95); }
+#timectl button.active { background: #2f4a63; border-color: #5b9bd5; color: #fff; }
+#timectl button[data-speed='0'].active { background: #5a462f; border-color: #d5a95b; }
+
+/* share fallback dialog (clipboard unavailable / not focused) */
+#sharemodal {
+  position: fixed; inset: 0; z-index: 30;
+  background: rgba(8, 12, 16, 0.6);
+  display: flex; align-items: center; justify-content: center;
+}
+#sharemodal .sharebox {
+  background: rgba(16, 22, 28, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 16px 18px; max-width: 640px; width: 90%;
+  display: flex; flex-direction: column; gap: 10px;
+  color: #cdd6dd; font-size: 13px;
+}
+#sharemodal textarea {
+  width: 100%; resize: vertical; font-size: 11px;
+  background: rgba(8, 12, 16, 0.8); color: #9fd0ff;
+  border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px;
+  padding: 8px; min-height: 90px;
+}
+#sharemodal button {
+  align-self: flex-start;
+  background: #2f4a63; border: 1px solid #5b9bd5; color: #fff;
+  border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 12px;
+}
+#sharemodal button.muted { background: transparent; border-color: rgba(255,255,255,0.2); color: #9aa7b2; }
 
 #toolbar {
   position: absolute; left: 12px; top: 50%; transform: translateY(-50%);

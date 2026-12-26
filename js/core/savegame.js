@@ -1,0 +1,170 @@
+// Savegame: capture/restore the full game state for localStorage autosave.
+// Pure JS (no three.js), Node-testable: test/savegame.test.mjs.
+//
+// What is saved: the network as raw segments (ids preserved → the lane
+// graph built afterwards reproduces identical edge ids, so saved car routes
+// stay valid), districts as cell sets + growth meters, the economy, the
+// demand waiting queue, and every car as plain data (derived references are
+// rebuilt: veh from the type key, the junction connector via getConn, the
+// container re-sorted per step, crossNode via its node key).
+// What is NOT saved: render-side state (zones/buildings/trees re-derive
+// from districts+net), static parked cars (cosmetic, re-rolled seeded).
+//
+// Storage: localStorage on the page origin (http://localhost or file://);
+// writing local FILES would need the File System Access API + a permission
+// prompt — export/import buttons can come later if wanted.
+
+import { restoreSegments } from './roadgraph.js';
+import { getConn } from './traffic.js';
+import { rectFromCells, deriveAnchors } from './districts.js';
+import { VEHICLE_TYPES } from '../data/vehicles.js';
+
+export const SAVE_KEY = 'roadgame.save.v1';
+// v2: pre-fix saves could contain broken growth streets (the border-gap bug
+// built roads through other districts and duplicates) — restoring them
+// faithfully reproduced the damage, so the version bump discards old saves.
+const SAVE_VERSION = 2;
+
+// car fields that are derived references, rebuilt on restore:
+// veh from the type key, container re-sorted per step, and the junction
+// connector re-derived via getConn (it holds the container's car lists —
+// cyclic, and a pure function of the lane graph)
+const CAR_SKIP = new Set(['veh', 'container', 'conn']);
+
+export function captureGame({ seed, districts, net, econ, fleet, dem }) {
+  return {
+    v: SAVE_VERSION,
+    seed,
+    simT: fleet.simT,
+    nextId: fleet.nextId,
+    segments: [...net.segments.values()].map((s) => ({
+      id: s.id, pts: s.pts, type: s.type, locked: s.locked, costPaid: s.costPaid ?? 0,
+    })),
+    districts: districts.list.map((d) => ({
+      name: d.name, cells: [...d.cells], meter: d.growth.meter, need: d.growth.need,
+    })),
+    econ: {
+      budget: econ.budget, spent: econ.spent, earned: econ.earned,
+      trips: econ.trips, tripTimeSum: econ.tripTimeSum, simT: econ.simT,
+      arrivals: [...econ.arrivals], nodeArrivals: [...econ.nodeArrivals],
+    },
+    cars: fleet.cars.map((c) => {
+      const o = {};
+      for (const k in c) {
+        if (CAR_SKIP.has(k)) continue;
+        o[k] = k === 'crossNode' ? (c.crossNode?.key ?? null) : c[k];
+      }
+      return o;
+    }),
+    dem: {
+      waiting: dem.waiting.map((w) => ({ ...w })),
+      retryT: dem.retryT,
+      unserved: dem.unserved,
+    },
+  };
+}
+
+// Overlay a captured (or JSON-round-tripped) save onto live game objects.
+// Call AFTER createMapNetwork but BEFORE the scene is built and BEFORE
+// seedResidents (the saved fleet replaces the freshly seeded one); the
+// caller then re-registers anchors (districts' are re-derived here, portals
+// come from the map) and rebuilds the lane graph.
+export function applyGame(save, { districts, net, graph, econ, fleet, dem }) {
+  if (!save || save.v !== SAVE_VERSION) return false;
+
+  restoreSegments(net, save.segments ?? []);
+
+  for (const sd of save.districts ?? []) {
+    const d = districts.byName.get(sd.name);
+    if (!d) continue;
+    d.cells = new Set(sd.cells);
+    d.growth.meter = sd.meter ?? 0;
+    d.growth.need = sd.need ?? d.growth.need;
+    d.rect = rectFromCells([...d.cells]);
+    d.anchors = deriveAnchors(d.cells);
+  }
+
+  if (save.econ) {
+    econ.budget = save.econ.budget ?? econ.budget;
+    econ.spent = save.econ.spent ?? 0;
+    econ.earned = save.econ.earned ?? 0;
+    econ.trips = save.econ.trips ?? 0;
+    econ.tripTimeSum = save.econ.tripTimeSum ?? 0;
+    econ.simT = save.econ.simT ?? 0;
+    econ.arrivals = new Map(save.econ.arrivals ?? []);
+    econ.nodeArrivals = new Map(save.econ.nodeArrivals ?? []);
+  }
+
+  fleet.cars.length = 0;
+  fleet.byId.clear();
+  for (const c of save.cars ?? []) {
+    const car = { ...c };
+    const veh = VEHICLE_TYPES[car.type];
+    if (!veh) continue;
+    car.veh = veh;
+    car.container = null;
+    // mid-crossing cars: re-derive the connector from the (id-stable) graph
+    if (car.mode === 'conn') {
+      const conn = getConn(graph, car.edgeId, car.laneIdx, car.nextEdgeId, car.nextLaneIdx);
+      if (!conn) continue; // junction vanished — drop the car (cannot happen with stable ids)
+      car.conn = conn;
+    }
+    const nodeKey = car.crossNode;
+    car.crossNode = nodeKey ? (graph.nodes.get(nodeKey) ?? null) : null;
+    fleet.cars.push(car);
+    fleet.byId.set(car.id, car);
+  }
+  if (save.nextId != null) fleet.nextId = Math.max(save.nextId, fleet.nextId);
+  fleet.simT = save.simT ?? 0;
+
+  if (save.dem) {
+    dem.waiting = (save.dem.waiting ?? []).map((w) => ({ ...w }));
+    dem.retryT = save.dem.retryT ?? 1;
+    dem.unserved = save.dem.unserved ?? 0;
+  }
+  return true;
+}
+
+// --- state-link codec --------------------------------------------------------
+// A save is carried in the URL hash as `#s=…`: gzip-compressed base64url
+// when CompressionStream exists (keeps links a fraction of the raw JSON),
+// plain base64url of the JSON otherwise.
+function bytesToB64url(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlToBytes(str) {
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - str.length % 4) % 4);
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+export async function encodeSave(save) {
+  const json = JSON.stringify(save);
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const buf = await new Response(
+        new Blob([json]).stream().pipeThrough(new CompressionStream('gzip')),
+      ).arrayBuffer();
+      return 's=z' + bytesToB64url(new Uint8Array(buf));
+    } catch { /* fall through to the plain codec */ }
+  }
+  return 's=.' + bytesToB64url(new TextEncoder().encode(json));
+}
+
+export async function decodeSave(encoded) {
+  const body = encoded.replace(/^#?s=/, '');
+  if (body.startsWith('z')) {
+    const text = await new Response(
+      new Blob([b64urlToBytes(body.slice(1))]).stream().pipeThrough(new DecompressionStream('gzip')),
+    ).text();
+    return JSON.parse(text);
+  }
+  return JSON.parse(new TextDecoder().decode(b64urlToBytes(body.replace(/^\./, ''))));
+}

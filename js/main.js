@@ -12,13 +12,15 @@ import { createBubbles } from './render/bubbles.js';
 import { createHUD } from './ui/hud.js';
 import { createBuildTools } from './ui/buildtools.js';
 import { createMapNetwork, TEST_MAP } from './data/maps/testmap.js';
-import { buildGraph } from './core/roadgraph.js';
+import { buildGraph, ensureAnchors } from './core/roadgraph.js';
 import { createDistricts } from './core/districts.js';
 import { createGrowth, growthTick } from './core/growth.js';
+import { setFlatZones } from './core/terrain.js';
 import { mulberry32 } from './core/math2d.js';
 import { createFleet, trafficStep, repairFleet } from './core/traffic.js';
 import { createDemand, demandTick, seedResidents } from './core/demand.js';
 import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime } from './core/economy.js';
+import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.js';
 
 // --- renderer / scene -------------------------------------------------------
 const app = document.getElementById('app');
@@ -48,11 +50,23 @@ scene.add(sun);
 
 // --- game state --------------------------------------------------------------
 const map = TEST_MAP;
-// every run starts a different city: the district seeds draw their starting
-// cells randomly (clear of water/steeps/corridor). `?seed=N` pins a layout —
-// used by tests and for reproducible bug reports.
+// Save/restore: the autosave lands in localStorage every 10 s and on tab
+// hide/close; a full state link (`#s=…`, the "Share" button) carries the
+// same payload so a buggy session can be reproduced exactly. Precedence:
+// #s= link > localStorage > fresh city. An explicit ?seed=N pins a fresh
+// random layout instead (used by tests / reproducible layouts).
+const SAVE_KEY = 'roadgame.save.v1';
 const urlSeed = Number(new URLSearchParams(location.search).get('seed')) || 0;
-const seed = (urlSeed || ((Date.now() * 2654435761) >>> 0)) >>> 0;
+const sharedHash = location.hash.startsWith('#s=') ? decodeURIComponent(location.hash.slice(3)) : null;
+let bootSave = null;
+if (sharedHash) {
+  try { bootSave = await decodeSave(sharedHash); }
+  catch (e) { console.warn('shared state link is invalid — starting fresh', e); }
+} else if (!urlSeed) {
+  try { bootSave = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); }
+  catch { bootSave = null; }
+}
+const seed = (urlSeed || bootSave?.seed || ((Date.now() * 2654435761) >>> 0)) >>> 0;
 // districts are runtime state on the block lattice (G1, doc/growth.md §3):
 // one registry feeds demand, rendering, terrain and build validation
 const districts = createDistricts(map, mulberry32(seed));
@@ -63,9 +77,23 @@ const fleet = createFleet();
 const dem = createDemand(map, districts);
 // growth engine (G2): delivered arrivals make districts annex adjacent cells
 const growth = createGrowth(districts, mulberry32(seed ^ 0x9e3779b9));
+// restore the saved session (if any) — segments with stable ids, districts,
+// economy, demand queue and the whole fleet, before the scene is built
+let restored = false;
+if (bootSave) {
+  restored = applyGame(bootSave, { districts, net, graph, econ, fleet, dem });
+  if (restored) {
+    ensureAnchors(net, [...districts.anchorHolders(), ...(map.extraAnchors ?? [])]);
+    // terrain flats follow the restored cells (createMapNetwork registered
+    // the SEED rects; the scene below must sample the restored heights)
+    setFlatZones(districts.rects());
+    graph = buildGraph(net);
+    console.log(`restored saved session (seed ${seed}, ${fleet.cars.length} cars, ${net.segments.size} segments)`);
+  }
+}
 // persistent residents: districts are populated from the start; new cars only
 // enter via the highway portals (demand model, doc/plan.md §4.2)
-seedResidents(dem, net, graph, fleet, map.residentsPerDistrict ?? 12);
+if (!restored) seedResidents(dem, net, graph, fleet, map.residentsPerDistrict ?? 12);
 
 const cityFx = createCityScene(scene, districts);
 let roads = rebuildRoads(scene, net);
@@ -94,14 +122,96 @@ aoPass.configuration.transparencyAware = false;
 composer.addPass(aoPass);
 composer.addPass(new SMAAPass(window.innerWidth * renderer.getPixelRatio(), window.innerHeight * renderer.getPixelRatio()));
 
+// --- save / share ------------------------------------------------------------
+// Autosave every 10 s of wall time (and on tab hide/close). The "Share"
+// button (topbar) copies a URL carrying the compressed state in its hash —
+// anyone opening that link reproduces the exact same city, roads, economy
+// and traffic. Debug helpers: __game.saveGame() / clearSave() / saveLink().
+function saveGame() {
+  const data = captureGame({ seed, districts, net, econ, fleet, dem });
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); }
+  catch (e) { console.warn('autosave failed (storage quota?)', e); }
+  return data;
+}
+function clearSave() {
+  localStorage.removeItem(SAVE_KEY);
+  hud.toast('Saved session cleared — a fresh city starts on reload', false);
+}
+async function saveLink() {
+  try {
+    const hash = await encodeSave(saveGame());
+    const link = location.href.split('#')[0] + '#' + hash;
+    try {
+      await navigator.clipboard.writeText(link);
+      hud.toast('State link copied — open it to reproduce this exact game', false);
+    } catch {
+      // clipboard unavailable (insecure context / no focus): show the link
+      // in a dialog with a select-all textarea instead of failing silently
+      showShareDialog(link);
+    }
+  } catch (e) {
+    console.error('share failed', e);
+    hud.toast('Sharing failed — see the console for details');
+  }
+}
+
+// fallback dialog: the full state link in a select-all textarea
+function showShareDialog(link) {
+  document.getElementById('sharemodal')?.remove();
+  const wrap = document.createElement('div');
+  wrap.id = 'sharemodal';
+  wrap.innerHTML = `
+    <div class="sharebox">
+      <div>Copy this link — it restores this exact game state:</div>
+      <textarea readonly rows="4"></textarea>
+      <button>Copy</button>
+      <button class="muted">Close</button>
+    </div>`;
+  const ta = wrap.querySelector('textarea');
+  ta.value = link;
+  wrap.querySelector('.muted').addEventListener('click', () => wrap.remove());
+  wrap.querySelector('button').addEventListener('click', async (e) => {
+    ta.select();
+    try { await navigator.clipboard.writeText(link); } catch { document.execCommand('copy'); }
+    e.target.textContent = 'Copied ✓';
+  });
+  document.body.appendChild(wrap);
+  ta.focus();
+  ta.select();
+}
+document.getElementById('sharebtn')?.addEventListener('click', () => { saveLink(); });
+window.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
+window.addEventListener('beforeunload', () => { saveGame(); });
+
+// --- simulation speed (pause / play / 4× fast-forward) -----------------------
+// The HUD buttons (and the Space shortcut) set the time scale: 0 freezes the
+// sim (rendering stays alive — camera, water, bubbles), 1 is real time, 4
+// fast-forwards. The fixed-step accumulator simply receives scaled time.
+let timeScale = 1;
+function setTimeScale(s) {
+  timeScale = s;
+  hud.setSpeed(s);
+}
+
 const hud = createHUD((tool) => {
   // building tools take over the left mouse button from the camera
   cam.setBuildMode(tool !== 'select' && tool !== 'bulldoze');
+}, (s) => { timeScale = s; });
+// Space toggles pause/play (the camera's keyboard set doesn't use it)
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || e.repeat) return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  if (e.target instanceof HTMLElement && ['BUTTON'].includes(e.target.tagName)) e.target.blur(); // space re-triggers buttons otherwise
+  e.preventDefault();
+  setTimeScale(timeScale === 0 ? 1 : 0);
 });
 
 const buildings = createBuildings(scene, districts, net);
 const trees = createTrees(scene, net, districts);
-vehicles.setParked(net);
+// static parked cars: seeded by the session so a restored save renders the
+// same parked fleet (cosmetic, but restores should match)
+vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
 
 const state = {
   net,
@@ -136,7 +246,10 @@ window.__game = {
   scene,
   seed,
   districts,
+  growth,
+  restored,
   buildings: () => buildings.spots,
+  get roads() { return roads; },
   get graph() { return graph; },
   fleet,
   econ,
@@ -149,6 +262,11 @@ window.__game = {
   composer,
   THREE,
   build,
+  get timeScale() { return timeScale; },
+  setTimeScale,
+  saveGame,
+  clearSave,
+  saveLink,
   worldToScreen(x, z) {
     const v = new THREE.Vector3(x, 0, z).project(cam.camera);
     return {
@@ -162,18 +280,21 @@ window.__game = {
 const SIM_DT = 1 / 30; // 30 Hz fixed-step simulation
 let accumulator = 0;
 let hudT = 0;
+let saveT = 0;
 
 const clock = new THREE.Clock();
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.25);
-  accumulator += dt;
+  accumulator += dt * timeScale;
+  // 4× needs more steps per frame; the stall bail-out scales along
+  const maxSteps = 6 * Math.max(1, timeScale);
   let steps = 0;
-  while (accumulator >= SIM_DT && steps < 6) {
+  while (accumulator >= SIM_DT && steps < maxSteps) {
     stepSim(SIM_DT);
     accumulator -= SIM_DT;
     steps++;
   }
-  if (steps === 6) accumulator = 0; // bail out after a stall
+  if (steps === maxSteps) accumulator = 0; // bail out after a stall
 
   vehicles.sync(fleet, dem.waitingCars);
   bubbles.sync(fleet, dem.waitingCars, fleet.simT);
@@ -193,6 +314,10 @@ function frame() {
     });
   }
 
+  // autosave every 10 s of wall time (also on tab hide/close)
+  saveT += dt;
+  if (saveT >= 10) { saveT = 0; saveGame(); }
+
   composer.render();
   requestAnimationFrame(frame);
 }
@@ -200,8 +325,12 @@ function frame() {
 function stepSim(dt) {
   tickEconomy(econ, dt);
   // growth may mutate the network (annexed cells add locked streets) — its
-  // onGrow hook rebuilds graph/roads/terrain/buildings synchronously
-  growthTick(growth, dem, net, graph, fleet, econ, dt, { onGrow });
+  // onGrow hook rebuilds graph/roads/terrain/buildings synchronously;
+  // onTick refreshes the growth-meter bars under the district labels
+  growthTick(growth, dem, net, graph, fleet, econ, dt, {
+    onGrow,
+    onTick: () => { cityFx.updateBars(districts); },
+  });
   demandTick(dem, net, graph, fleet, dt);
   trafficStep(fleet, graph, dt, {
     onArrive: (car) => { onTrip(econ, car, fleet.simT); },
@@ -210,13 +339,16 @@ function stepSim(dt) {
 }
 
 // one or more districts grew: rebuild everything that derives from the
-// district state (terrain flats, ground mesh, zones, buildings, roads)
+// district state. ORDER MATTERS: the ground mesh must be re-displaced from
+// the updated flat zones BEFORE the road ribbons are rebuilt — they drape
+// the registered ground surface, and rebuilding them against the stale grid
+// makes the new streets clip through the terrain.
 function onGrow(grown) {
   graph = buildGraph(net);
   repairFleet(fleet, graph, net);
+  cityFx.refreshDistricts(districts); // terrain flats + ground regen + zone patches
   disposeRoads(scene, roads);
   roads = rebuildRoads(scene, net);
-  cityFx.refreshDistricts(districts);
   buildings.rebuild(districts, net);
   trees.refresh();
   vehicles.setParked(net);

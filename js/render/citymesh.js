@@ -97,13 +97,24 @@ export function createCityScene(scene, districts) {
       zone.position.set(zoneCx, 0, zoneCz);
       scene.add(zone);
 
-      const label = makeLabel(d.name);
-      label.position.set((d.rect.minX + d.rect.maxX) / 2, 3, d.rect.minZ - 8);
-      scene.add(label);
-      zoneParts.push({ zone, label });
+      const label = makeDistrictLabel(d.name);
+      const labelZ = d.rect.minZ - 8;
+      label.sprite.position.set(zoneCx, 5.25, labelZ);
+      scene.add(label.sprite);
+      drawLabelBar(label.ctx, growthPct(d));
+      label.tex.needsUpdate = true;
+      zoneParts.push({ zone, label, district: d });
     }
   }
   buildZones(districts);
+
+  // growth engine ticks every 2 s and meters move then — redraw the bars
+  function updateBars(ds) {
+    for (const part of zoneParts) {
+      drawLabelBar(part.label.ctx, growthPct(part.district));
+      part.label.tex.needsUpdate = true;
+    }
+  }
 
   // growth hook (G2): re-displace the ground from the updated flat zones,
   // re-register its surface, then rebuild the zone patches on top
@@ -114,15 +125,18 @@ export function createCityScene(scene, districts) {
       samples[i] = h;
       pos.setY(i, h);
     }
+    // the CPU-side attribute moved — flag it or the GPU keeps rendering the
+    // OLD terrain while roads/zones/buildings ride the new heights (clip!)
+    pos.needsUpdate = true;
     setGroundGrid(SIZE, SEG, samples);
     groundGeo.computeVertexNormals();
     for (const { zone, label } of zoneParts) {
       scene.remove(zone);
       zone.geometry.dispose();
       zone.material.dispose();
-      scene.remove(label);
-      label.material.map.dispose();
-      label.material.dispose();
+      scene.remove(label.sprite);
+      label.tex.dispose();
+      label.sprite.material.dispose();
     }
     zoneParts.length = 0;
     buildZones(ds);
@@ -136,24 +150,61 @@ export function createCityScene(scene, districts) {
       water.update(dt); // advances wave/ripple time uniforms
     },
     refreshDistricts,
+    updateBars,
   };
 }
 
-function makeLabel(text) {
+// District label + growth-meter bar, ONE canvas sprite: the name plate (as
+// before) and a subtle progress pill in a strip ABOVE it — drawn into the
+// same canvas so the opaque plate can't cover the bar, and placed above
+// because anything below the plate sinks under the terrain (the plate's own
+// lower edge is already at ground level). The bar region is redrawn on
+// growth ticks via updateBars(); meter/need drives the fill, and a
+// full-but-stalled bar (capped/landlocked district) simply stays full.
+const LABEL_W = 256, LABEL_H = 88, PLATE_H = 64, PLATE_Y = 24;
+const BAR_X = 16, BAR_Y = 4, BAR_W = LABEL_W - 32, BAR_H = 16;
+
+function makeDistrictLabel(text) {
   const canvas = document.createElement('canvas');
-  canvas.width = 256; canvas.height = 64;
+  canvas.width = LABEL_W; canvas.height = LABEL_H;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = 'rgba(20,26,32,0.75)';
-  ctx.fillRect(0, 0, 256, 64);
+  ctx.fillRect(0, PLATE_Y, LABEL_W, PLATE_H);
   ctx.fillStyle = '#f2f4f6';
   ctx.font = 'bold 30px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, 128, 34);
+  ctx.fillText(text, LABEL_W / 2, PLATE_Y + PLATE_H / 2 + 2);
   const tex = new THREE.CanvasTexture(canvas);
+  // the plate keeps its old 48×12 world size; the strip adds height above
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false }));
-  sprite.scale.set(48, 12, 1);
-  return sprite;
+  sprite.scale.set(48, 12 * (LABEL_H / PLATE_H), 1);
+  return { canvas, ctx, tex, sprite };
+}
+
+function growthPct(d) {
+  return d.growth.need > 0 ? Math.max(0, Math.min(1, d.growth.meter / d.growth.need)) : 0;
+}
+
+function drawLabelBar(ctx, pct) {
+  ctx.clearRect(BAR_X, BAR_Y, BAR_W, BAR_H);
+  // track
+  ctx.fillStyle = 'rgba(14, 20, 27, 0.72)';
+  ctx.beginPath();
+  ctx.roundRect(BAR_X, BAR_Y, BAR_W, BAR_H, 7);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  // fill pill (hidden while empty) — HUD blue accent: pops on grass,
+  // matches the toolbar's active highlight
+  if (pct > 0.02) {
+    ctx.fillStyle = '#5b9bd5';
+    const fw = Math.max(BAR_H - 2, (BAR_W - 2) * pct);
+    ctx.beginPath();
+    ctx.roundRect(BAR_X + 1, BAR_Y + 1, fw, BAR_H - 2, 5.5);
+    ctx.fill();
+  }
 }
 
 // --- mountains -----------------------------------------------------------------

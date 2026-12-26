@@ -4,7 +4,7 @@
 const DESKTOP_HINT = '1) Pick a road type  2) Left-drag to build, or click-click-click to chain a road · Wheel: bend into a curve · Shift+drag: pan · Right-drag: rotate · Right-click: cancel · Backspace: undo';
 const TOUCH_HINT = '1) Pick a road type  2) Drag: build road · Tap-tap-tap: chain · Pinch: zoom + pan · Select tool: orbit';
 
-export function createHUD(onToolChange) {
+export function createHUD(onToolChange, onSpeedChange) {
   const root = document.getElementById('hud');
 
   const stats = {
@@ -81,5 +81,23 @@ export function createHUD(onToolChange) {
     cancelFn = cancel;
   }
 
-  return { update, toast, setTool, setBuildActions, get tool() { return tool; } };
+  // --- simulation speed controls (pause / play / 4× fast-forward) -----------
+  // Buttons live in the topbar; the active button tracks the current speed.
+  // setSpeed is also called from the keyboard shortcut (Space toggles pause).
+  let speed = 1;
+  const timectl = document.getElementById('timectl');
+  function setSpeed(s) {
+    speed = s;
+    for (const btn of timectl.querySelectorAll('button[data-speed]')) {
+      btn.classList.toggle('active', Number(btn.dataset.speed) === s);
+    }
+    onSpeedChange?.(s);
+  }
+  timectl?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-speed]');
+    if (!btn) return;
+    setSpeed(Number(btn.dataset.speed));
+  });
+
+  return { update, toast, setTool, setBuildActions, setSpeed, get tool() { return tool; }, get speed() { return speed; } };
 }

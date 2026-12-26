@@ -200,7 +200,12 @@ try {
     cells: window.__game.districts.byName.get('Commercial').cells.size,
     cellsTotal: window.__game.districts.list.reduce((s, d) => s + d.cells.size, 0),
   }));
-  await page.evaluate(() => window.__game.econ.arrivals.set('Commercial', 999));
+  await page.evaluate(() => {
+    // the traffic phase may have left the district's gridlock pause hot —
+    // clear it so the forced arrivals actually grow on the next tick
+    for (const k of window.__game.growth.pauseT.keys()) window.__game.growth.pauseT.set(k, 0);
+    window.__game.econ.arrivals.set('Commercial', 999);
+  });
   await page.waitForTimeout(4000);
   const growthAfter = await page.evaluate(() => ({
     segs: window.__game.net.segments.size,
@@ -211,6 +216,101 @@ try {
     growthAfter.cells > growthBefore.cells && growthAfter.segs > growthBefore.segs);
   console.log(`    (growth: ${growthBefore.cellsTotal} → ${growthAfter.cellsTotal} cells, segments ${growthBefore.segs} → ${growthAfter.segs})`);
   await page.screenshot({ path: 'test/shots/5-grown.png' });
+
+  // 8. time controls: pause freezes the sim, 4× scales sim time ~4×.
+  // Measured IN-PAGE: headless software-GL renders at a few fps, so separate
+  // evaluate calls let full-speed frames leak in and wall-clock ratios hit
+  // the 0.25 s stall clamp.
+  await page.click('#timectl button[data-speed="0"]');
+  check('HUD pause button sets timeScale 0', await page.evaluate(() => window.__game.timeScale === 0));
+  const paused = await page.evaluate(async () => {
+    const t0 = window.__game.fleet.simT;
+    await new Promise((r) => setTimeout(r, 800)); // frames keep rendering; sim must not move
+    return { advanced: window.__game.fleet.simT > t0 };
+  });
+  check('pause freezes the simulation', !paused.advanced);
+  await page.click('#timectl button[data-speed="1"]');
+  check('HUD play button restores timeScale 1', await page.evaluate(() => window.__game.timeScale === 1));
+  const fast = await page.evaluate(async () => {
+    window.__game.setTimeScale(4);
+    const t0 = window.__game.fleet.simT;
+    let dtSum = 0, last = performance.now(), frames = 0;
+    await new Promise((resolve) => {
+      const step = (now) => {
+        dtSum += Math.min((now - last) / 1000, 0.25); // the same clamp the loop applies
+        last = now;
+        if (++frames >= 20) resolve(); else requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+    const t1 = window.__game.fleet.simT;
+    window.__game.setTimeScale(1);
+    return { simAdvance: t1 - t0, dtSum };
+  });
+  check('fast-forward runs ≈ 4× speed', fast.simAdvance > fast.dtSum * 3 && fast.simAdvance < fast.dtSum * 5);
+  console.log(`    (4× measured: ${fast.simAdvance.toFixed(2)}s sim over ${fast.dtSum.toFixed(2)}s of frames = ${(fast.simAdvance / fast.dtSum).toFixed(2)}×)`);
+
+  // 9. growth-meter bars under the district labels: full when the meter is
+  //    full, empty when drained (probe the bar canvases directly). Run under
+  //    PAUSE with banked arrivals cleared — a growth tick between the
+  //    evaluate calls would drain/redraw the meters mid-probe.
+  const barProbe = () => page.evaluate(() => {
+    const out = [];
+    window.__game.scene.traverse((o) => {
+      const c = o.material?.map?.image;
+      if (o.isSprite && c && c.height === 88) { // district label canvases (bar strip + plate)
+        const d = c.getContext('2d').getImageData(128, 12, 1, 1).data; // bar strip centre
+        out.push([d[0], d[1], d[2], d[3]]);
+      }
+    });
+    return out;
+  });
+  await page.evaluate(() => {
+    window.__game.setTimeScale(0);
+    window.__game.econ.arrivals.clear();
+  });
+  await page.waitForTimeout(300); // let the in-flight frame drain
+  await page.evaluate(() => {
+    for (const d of window.__game.districts.list) d.growth.meter = d.growth.need;
+    window.__game.cityFx.updateBars(window.__game.districts);
+  });
+  const full = await barProbe();
+  check('growth bars render full when the meter is full',
+    full.length === 4 && full.every(([r, g, b, a]) => a > 100 && g > r + 20));
+  await page.evaluate(() => {
+    for (const d of window.__game.districts.list) d.growth.meter = 0;
+    window.__game.cityFx.updateBars(window.__game.districts);
+  });
+  const empty = await barProbe();
+  check('growth bars render empty when the meter drains',
+    empty.length === 4 && empty.every(([r, g]) => !(g > r + 20)));
+  await page.evaluate(() => {
+    for (const d of window.__game.districts.list) d.growth.meter = Math.round(d.growth.need * 0.6);
+    window.__game.cityFx.updateBars(window.__game.districts);
+  });
+  await page.screenshot({ path: 'test/shots/6-growth-bars.png' });
+  await page.evaluate(() => window.__game.setTimeScale(1));
+
+  // 10. autosave → reload → restore: the session persisted to localStorage
+  //     comes back exactly (the reload drops ?seed= so the autosave applies)
+  await page.evaluate(() => window.__game.setTimeScale(0)); // freeze; counts must match
+  const pre = await page.evaluate(() => ({
+    segs: window.__game.net.segments.size,
+    fleet: window.__game.fleet.cars.length,
+    budget: window.__game.econ.budget,
+  }));
+  await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(2500);
+  const post = await page.evaluate(() => ({
+    restored: window.__game.restored,
+    segs: window.__game.net.segments.size,
+    fleet: window.__game.fleet.cars.length,
+    budget: window.__game.econ.budget,
+  }));
+  check('autosave restores the session on reload',
+    post.restored === true && post.segs === pre.segs && post.fleet === pre.fleet && post.budget === pre.budget);
+  console.log(`    (restored: segs=${post.segs}, fleet=${post.fleet}, budget=$${post.budget})`);
+  await page.screenshot({ path: 'test/shots/7-restored.png' });
 
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   check('no browser errors at end', errors.length === 0);

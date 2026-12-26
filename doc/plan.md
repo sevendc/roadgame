@@ -317,12 +317,33 @@ there; details below are the G1 implementation record):
 - **Determinism**: `createGrowth(districts, rng)` takes an injected rng; the
   Node test replays the full growth sequence deterministically.
 - **Render cascade**: growth mutates the registry + network in the sim, then
-  `hooks.onGrow` fires once per tick; `main.js` rebuilds graph, roads,
-  ground mesh + flat zones (`citymesh.refreshDistricts`), buildings
-  (`createBuildings(...).rebuild`), tree heights, parked cars, and toasts
-  ("Housing North grew — new blocks on the map"). Building placement is now
-  seeded per position, so rebuilds re-place the same buildings and only ADD
-  new ones in the annexed cells.
+  `hooks.onGrow` fires once per tick; `main.js` rebuilds graph, terrain +
+  ground mesh + flat zones (`citymesh.refreshDistricts` — **before** the
+  roads: ribbons drape the registered ground surface, so rebuilding them
+  against the stale grid made new streets clip through the terrain),
+  buildings (`createBuildings(...).rebuild`), tree heights, parked cars, and
+  toasts ("Housing North grew — new blocks on the map"). Building placement
+  is now seeded per position, so rebuilds re-place the same buildings and
+  only ADD new ones in the annexed cells. *(Fix 2026-12-26: `refreshDistricts`
+  must flag `position.needsUpdate` after re-displacing the ground — the CPU
+  attribute moved but the GPU kept rendering the OLD terrain, so everything
+  sampling the new heights clipped; a reload "fixed" it because the fresh
+  boot builds ground and consumers consistently.)*
+- **Growth buffer** *(2026-12-26)*: a candidate cell is never annexed within
+  1 cell (chebyshev) of another district — adjacent growth would lay ring
+  streets onto the neighbour's lattice lines and connect the two networks
+  for free (see §3.2). Buffered districts divert and keep growing elsewhere.
+- **Border-gap clamp + crossing pre-split** *(2026-12-26, root-caused via
+  `test/debug-growthrepro.mjs` + `debug-growthaudit.mjs`)*: the gap walk
+  clamps every covered interval into the border span — previously a covered
+  interval lying beyond the span (another district's street further along
+  the same lattice line) spawned monster gaps that built "random roads"
+  straight through unowned land toward other districts, plus piles of
+  duplicate coincident segments. Growth lines are also pre-split at
+  crossings with existing segments (`splitLinesAtExisting`), so a fallback
+  growth street crossing a player road forms a real junction instead of
+  silently overlapping it. Audits after 5 forced growth rounds (31 cells):
+  0 duplicates, 0 over-long streets, 0 road vertices buried in terrain.
 - **One-block map (`testmap.js` v6)**: seeds declare only `name/type/color`;
   starting cells are drawn randomly from the buildable lattice each session,
   kept **≥ 4 cells (160 m) apart between cell centres** (euclidean,
@@ -705,6 +726,22 @@ Key decisions:
   - OrbitControls mapping lives in `camera.js` (`mouseButtons` + `touches`,
     `setBuildMode` also flips `touches.ONE`); touch-vs-build arbitration lives in
     `buildtools.js`. Canvas CSS is `touch-action: none`; viewport meta blocks page zoom.
+  - **Simulation speed** (2026-12-26): topbar ⏸ / ▶ / ⏩4× / ⏩8× buttons (HUD `#timectl`)
+    and a Space shortcut toggle pause/play. `main.js` scales the fixed-step
+    accumulator's input (`dt × timeScale`); the per-frame step cap and stall
+    bail-out scale with it. Pausing freezes the sim but leaves rendering
+    (camera, water, bubbles) alive; building while paused is allowed.
+  - **Autosave + share link** (2026-12-26, `js/core/savegame.js`): the full
+    session (segments with stable ids → identical lane-graph edge ids, so
+    car routes survive; districts as cells + growth meters; economy; demand
+    queue; the whole fleet with mid-crossing connectors re-derived via
+    `getConn`) is saved to **localStorage every 10 s** and on tab hide/close,
+    and restored on reload (`#s=…` state links take precedence; an explicit
+    `?seed=N` forces a fresh layout for tests). The topbar **⧉ Share** button
+    copies a URL whose hash carries the gzip-compressed state — open it to
+    reproduce the exact city for bug reports. Writing local *files* would
+    need the File System Access API + a permission prompt (Chromium-only);
+    export/import buttons can come later.
 
 ### Data flow per frame
 

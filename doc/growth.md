@@ -73,9 +73,24 @@ district = {
 A candidate cell is annexable when it is:
 - inside the play band, not rim-hill steep, not water (`segmentFits`-style checks),
 - not owned by another district (incl. their 10 m street band),
-- **free of any road segment** (locked OR player) passing through it — checked against
-  `net.segments` with the same clearance citymesh uses for buildings/trees,
+- **not within 1 cell (chebyshev) of another district** *(added 2026-12-26)* —
+  annexing next to a neighbour would lay ring streets onto the neighbour's
+  lattice lines and connect the two networks for free; every connection
+  between districts is the player's to build (and earn for),
+- **free of any road segment** (locked OR player) passing through its
+  interior — checked against `net.segments` with the cell shrunk by the
+  widest road half-width (border-touching streets don't block),
 - adjacent (4-neighborhood) to the growing district.
+
+**Road-free preference** *(added 2026-12-26)*: candidates are then tiered —
+1. cells whose whole annexation footprint (cell + 10 m street band) is clear
+   of player roads, on the busiest anchor's side;
+2. road-free cells on any side;
+3. anchor-side cells whose ring streets would junction player roads;
+4. any remaining cell.
+Districts thus FIRST expand where there are no roads, and only deform around
+the player's network (locked streets junctioning across theirs) when every
+side is walled.
 
 Prefer the cell facing the district's *busiest anchor* (traffic pressure steers
 growth direction, which reads naturally to the player).
@@ -229,7 +244,12 @@ This refactor also unblocks the M2 rush-hour work — worth doing first, standal
 - [ ] Browser test: blocked district buds, new district's waiting bubbles appear
 
 ### G4 — Feedback & balance pass
-- [ ] Growth meter UI, toasts, scaffolding tint, zone pulse
+- [x] Growth meter UI *(done early 2026-12-26)*: a subtle progress bar in a
+      strip above each district's name plate (drawn into the same label
+      canvas — below the plate it would sink under the terrain), fill =
+      `meter/need`, redrawn on every growth tick (`growthTick` `onTick`
+      hook → `citymesh.updateBars`). A full-but-stalled bar (capped /
+      landlocked district) simply stays full. Hover tooltip still open.
 - [ ] Tuning: `need` curve, resident scaling, type scores, caps
 - [ ] Objectives rework: growth-based goals ("grow the city to N blocks", "serve the
       first budding district within T") — replaces "connect all districts" where needed

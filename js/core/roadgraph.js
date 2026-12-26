@@ -32,11 +32,14 @@ function nodeFor(net, p) {
   return node;
 }
 
-function createSegment(net, pts, type, locked, costPaid) {
+function createSegment(net, pts, type, locked, costPaid, id) {
   if (pts.length < 2 || pathLength(pts) < 1) return null;
+  // save/restore path pins the id so lane-graph edge ids stay stable
+  const sid = id ?? net.nextId++;
+  if (sid >= net.nextId) net.nextId = sid + 1;
   const a = nodeFor(net, pts[0]);
   const b = nodeFor(net, pts.at(-1));
-  const seg = { id: net.nextId++, type, pts, locked, costPaid, a: a.key, b: b.key };
+  const seg = { id: sid, type, pts, locked, costPaid, a: a.key, b: b.key };
   net.segments.set(seg.id, seg);
   a.segs.add(seg.id);
   b.segs.add(seg.id);
@@ -263,6 +266,20 @@ export function removeSegment(net, id) {
     }
   }
   return true;
+}
+
+// Save/restore: rebuild the network from persisted segments with their ids
+// preserved, so the lane graph (built afterwards) reproduces identical edge
+// ids and every saved car route stays valid. Node keys are re-derived from
+// the endpoints; anchors must be re-registered via ensureAnchors afterwards.
+export function restoreSegments(net, saved) {
+  net.segments.clear();
+  net.nodes.clear();
+  net.lineage.clear();
+  net.nextId = 1;
+  for (const s of saved) {
+    createSegment(net, s.pts, s.type, s.locked ?? false, s.costPaid ?? 0, s.id);
+  }
 }
 
 // --- map building helpers -------------------------------------------------

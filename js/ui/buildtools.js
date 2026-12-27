@@ -68,7 +68,7 @@ const MAX_BEND = 0.45;    // max bulge as a fraction of chord length
 const BEND_STEP = 6;      // meters of bulge per 100 px of scroll (≈ one wheel notch)
 const CLICK_PX = 8;       // screen-space threshold that separates a click from a drag
 
-export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange }) {
+export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange, onSelectClick = null }) {
   const raycaster = new THREE.Raycaster();
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const pointer = new THREE.Vector2();
@@ -320,7 +320,12 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     }
     if (e.button !== 0) return;
     const tool = hud.tool;
-    if (tool === 'select') { endChain(); return; }
+    if (tool === 'select') {
+      endChain();
+      // Select mode: a left click picks a car (or deselects on empty ground)
+      if (onSelectClick) onSelectClick(e);
+      return;
+    }
     if (tool === 'bulldoze') { endChain(); doze(groundPoint(e)); return; }
     if (chain && chain.tool !== tool) endChain(); // switched road type → chain is stale
     const p = groundPoint(e);

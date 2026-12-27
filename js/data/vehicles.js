@@ -45,3 +45,16 @@ export function pickVehicleType(weights, rand = Math.random) {
   }
   return Object.keys(weights)[0];
 }
+
+// Licence plate for a car, DERIVED from its id (+ the session seed for the
+// region letters): no stored state, and since savegame.js preserves car.id
+// across reloads and share links, the same car keeps the same plate forever.
+// Format 'RG 4821·KE' (≤ 10 chars); letters skip I/O/Q (plate convention).
+export function plateFor(id, seed = 0) {
+  const h = (Math.imul((id | 0) ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(seed | 0, 0xc2b2ae35)) >>> 0;
+  const digits = String(1000 + (h % 9000));
+  const L = 'ABCDEFGHJKLMNPRSTUVWXYZ';
+  const l1 = L[(h >>> 14) % L.length];
+  const l2 = L[(h >>> 21) % L.length];
+  return `RG ${digits}·${l1}${l2}`;
+}

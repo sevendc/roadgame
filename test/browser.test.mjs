@@ -424,6 +424,71 @@ try {
   console.log(`    (restored: segs=${post.segs}, fleet=${post.fleet}, budget=$${post.budget})`);
   await page.screenshot({ path: 'test/shots/7-restored.png' });
 
+  // 11. car inspector (doc/inspector.md I1–I3): a driving car picked with real
+  //     mouse events opens the panel with its derived plate and type; the
+  //     route overlay follows the remaining route; Follow glides the camera;
+  //     clicking empty ground closes it. Picking lives in SELECT mode —
+  //     switch the tool first.
+  await page.click('#toolbar button[data-tool="select"]');
+  await page.evaluate(() => {
+    window.__game.setTimeScale(0); // freeze the fleet so the click can't miss
+  });
+  await page.waitForTimeout(300);
+  const carInfo = await page.evaluate(() => {
+    const g = window.__game;
+    const car = g.fleet.cars.find((c) => c.mode === 'lane');
+    if (!car) return null;
+    const { x, y } = g.worldToScreen(car.x, car.z);
+    return { id: car.id, type: car.type, x, y };
+  });
+  check('a driving car exists to pick', !!carInfo);
+  if (carInfo) {
+    await page.mouse.click(carInfo.x, carInfo.y);
+    await page.waitForTimeout(200);
+    const opened = await page.evaluate((id) => {
+      const g = window.__game;
+      const car = g.fleet.byId.get(id);
+      const el = document.getElementById('inspector');
+      return {
+        visible: !!el && !el.hidden,
+        plate: el?.querySelector('.insp-plate')?.textContent,
+        type: el?.querySelector('.insp-type')?.textContent?.trim(),
+        state: el?.querySelector('.insp-state')?.textContent,
+        selection: g.inspector.selection?.kind ?? null,
+        selId: g.inspector.selection?.id ?? null,
+        overlayVisible: !!g.scene.children.find((o) => o.isMesh && o.material?.color?.getHex?.() === 0x35e0ff),
+      };
+    }, carInfo.id);
+    check('clicking a car opens the inspector panel', opened.visible
+      && opened.selection === 'car' && opened.selId === carInfo.id);
+    check('panel shows the car\'s derived plate and type',
+      /^RG \d{4}·[A-Z]{2}$/.test(opened.plate ?? '') && opened.type?.length > 0);
+    check('panel shows a driving state', /Driving/.test(opened.state ?? ''));
+    check('route overlay mesh is in the scene', opened.overlayVisible);
+    await page.screenshot({ path: 'test/shots/9-inspector.png' });
+
+    // follow: the orbit target must glide to the car
+    await page.click('#inspector .insp-follow');
+    await page.waitForTimeout(700);
+    const followed = await page.evaluate((id) => {
+      const g = window.__game;
+      const car = g.fleet.byId.get(id);
+      const d = Math.hypot(g.controls.target.x - car.x, g.controls.target.z - car.z);
+      return { d, following: g.inspector.following };
+    }, carInfo.id);
+    check('Follow glides the orbit target onto the car',
+      followed.following && followed.d < 12);
+    await page.click('#inspector .insp-close');
+    const closed = await page.evaluate(() => {
+      const g = window.__game;
+      return { hidden: document.getElementById('inspector').hidden,
+        selection: g.inspector.selection, following: g.inspector.following };
+    });
+    check('closing the panel clears selection + follow', closed.hidden
+      && closed.selection === null && !closed.following);
+  }
+  await page.evaluate(() => window.__game.setTimeScale(1));
+
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   check('no browser errors at end', errors.length === 0);
   if (errors.length) errors.forEach((e) => console.error('   ', e));

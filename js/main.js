@@ -9,6 +9,7 @@ import { createCamera } from './render/camera.js';
 import { createCityScene, rebuildRoads, disposeRoads, createTrees, createBuildings } from './render/citymesh.js';
 import { createVehicleRenderer } from './render/vehicles.js';
 import { createBubbles } from './render/bubbles.js';
+import { createInspector } from './ui/inspector.js';
 import { createHUD } from './ui/hud.js';
 import { createBuildTools } from './ui/buildtools.js';
 import { createMapNetwork, TEST_MAP } from './data/maps/testmap.js';
@@ -217,6 +218,16 @@ const trees = createTrees(scene, net, districts);
 // same parked fleet (cosmetic, but restores should match)
 vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
 
+// car inspector: select a car in Select mode → ring marker, route overlay,
+// identity panel with a derived licence plate, optional follow camera
+const inspector = createInspector({
+  scene,
+  camera: cam.camera,
+  domElement: renderer.domElement,
+  getState: () => ({ fleet, dem, graph, seed }),
+  camRig: cam,
+});
+
 const state = {
   net,
   buildings: () => buildings.spots,
@@ -230,6 +241,8 @@ const build = createBuildTools({
   getState: () => ({ net, segMeshes: roads.segMeshes, buildings: state.buildings, districtRects: state.districtRects, controls: cam.controls }),
   econ,
   hud,
+  // Select-mode left clicks pick cars (inspector.md I1)
+  onSelectClick: (e) => inspector.pickAt(e),
   onChange: () => {
     graph = buildGraph(net);
     repairFleet(fleet, graph, net);
@@ -259,6 +272,7 @@ window.__game = {
   econ,
   dem,
   bubbles,
+  inspector,
   camera: cam.camera,
   controls: cam.controls,
   cityFx,
@@ -303,6 +317,7 @@ function frame() {
   vehicles.sync(fleet, dem.waitingCars);
   bubbles.sync(fleet, dem.waitingCars, fleet.simT);
   cam.update(dt);
+  inspector.tick(dt);
   cityFx.update(dt);
 
   hudT += dt;

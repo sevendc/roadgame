@@ -113,7 +113,6 @@ body.building #app canvas { cursor: crosshair; }
 }
 
 #toolbar button:hover { background: rgba(40, 52, 64, 0.9); }
-
 #toolbar button.active {
   background: #2f4a63;
   border-color: #5b9bd5;
@@ -230,4 +229,52 @@ body.building #buildbar { display: flex; }
 
   /* below the wrapped topbar */
   #toast { top: 100px; }
+}
+
+/* --- car inspector (doc/inspector.md): selection panel ----------------------- */
+#inspector {
+  position: absolute; top: 64px; right: 12px;
+  min-width: 220px; max-width: 280px;
+  background: rgba(16, 22, 28, 0.88);
+  border: 1px solid rgba(53, 224, 255, 0.25);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  pointer-events: auto;
+  backdrop-filter: blur(6px);
+}
+#inspector[hidden] { display: none; }
+#inspector .insp-head {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 4px;
+}
+#inspector .insp-plate {
+  font-family: ui-monospace, 'Cascadia Mono', Menlo, monospace;
+  font-size: 14px; font-weight: 700; letter-spacing: 0.5px;
+  color: #35e0ff;
+  flex: 1;
+  white-space: nowrap;
+}
+#inspector .insp-follow {
+  background: rgba(40, 52, 64, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #cdd6dd; border-radius: 6px;
+  padding: 2px 7px; font-size: 11px; cursor: pointer;
+  white-space: nowrap;
+}
+#inspector .insp-follow.active { background: #1d4a5e; border-color: #35e0ff; color: #fff; }
+#inspector .insp-close {
+  background: transparent; border: none; color: #9aa7b2;
+  font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 4px;
+}
+#inspector .insp-close:hover { color: #fff; }
+#inspector .insp-type { color: #f2f5f7; }
+#inspector .swatch {
+  display: inline-block; width: 9px; height: 9px; border-radius: 2px;
+  margin-right: 6px; vertical-align: baseline;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+#inspector .insp-state { color: #cdd6dd; font-variant-numeric: tabular-nums; }
+#inspector .insp-fuel, #inspector .insp-route, #inspector .insp-trip {
+  color: #9aa7b2; font-variant-numeric: tabular-nums;
 }

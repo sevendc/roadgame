@@ -102,11 +102,26 @@ export function createCamera(domElement) {
   const ROT_SPEED = 1.6;  // rad/s around the orbit target
   const TILT_SPEED = 1.1; // rad/s change in camera height (polar angle)
 
+  // Follow mode (inspector.md I3): each frame re-aims the orbit target at the
+  // followed car; the orbit offset (angle + zoom) is preserved, so the rig
+  // glides along. Any user camera gesture (OrbitControls 'start', or the
+  // keyboard pan/orbit keys) cancels it and fires onFollowEnd.
+  let follow = null; // () => {x, y?, z} | null
+  let onFollowEnd = null;
+
+  function clearFollow(notify = true) {
+    if (!follow) return;
+    follow = null;
+    if (notify) onFollowEnd?.();
+  }
+  controls.addEventListener('start', () => clearFollow());
+
   function keysStep(dt) {
     // orbit (Q/E) and height (R/F) via spherical coords around the target
     const rotate = (keys.has('KeyQ') ? 1 : 0) - (keys.has('KeyE') ? 1 : 0);
     const tilt = (keys.has('KeyR') ? 1 : 0) - (keys.has('KeyF') ? 1 : 0);
     if (rotate || tilt) {
+      clearFollow(); // manual camera control takes over
       offset.subVectors(camera.position, controls.target);
       sph.setFromVector3(offset);
       sph.theta += rotate * ROT_SPEED * dt;
@@ -134,6 +149,7 @@ export function createCamera(domElement) {
     right.crossVectors(fwd, camera.up).normalize(); // screen-right on the ground
     pan.copy(fwd).multiplyScalar(f).addScaledVector(right, s);
     if (pan.lengthSq() === 0) return;
+    clearFollow(); // manual camera control takes over
     pan.normalize();
     // scale with the zoom distance so panning feels the same at any zoom level
     const speed = Math.min(Math.max(camera.position.distanceTo(controls.target) * 0.7, 40), 1500);
@@ -155,9 +171,23 @@ export function createCamera(domElement) {
     },
     // dt (seconds) drives keyboard panning; optional because callers may not
     update(dt = 0) {
+      // follow: glide the orbit target along with the followed car
+      if (follow) {
+        const p = follow();
+        if (p) controls.target.set(p.x, p.y ?? controls.target.y, p.z);
+        else clearFollow(); // car gone
+      }
       keysStep(dt);
       controls.update();
     },
+    // hand the camera to a car (inspector.md I3): the getter returns {x, z} each
+    // frame; any manual camera gesture cancels follow and fires onFollowEnd
+    setFollow(getter, onEnd = null) {
+      follow = getter;
+      onFollowEnd = onEnd;
+    },
+    clearFollow,
+    get following() { return !!follow; },
     resize(w, h) {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();

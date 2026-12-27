@@ -5,7 +5,8 @@
 > drawn on the road. A Follow toggle hands the camera to the car for its whole
 > journey. The map stops being anonymous traffic; every car is a character.
 
-Status: **planned — I1 not started** · Created 2026-12-27. Decisions below were
+Status: **I1 + I2 + I3 done 2026-12-27; I4 pending (lands with fuel.md F1–F3)** ·
+Created 2026-12-27. Decisions below were
 confirmed with the project owner; revisit only if play-testing disagrees.
 Pairs with the fuel feature [fuel.md](fuel.md): the fuel bar and the
 refueling/stranded/tow states come from that milestone chain (I4 below).
@@ -121,24 +122,47 @@ or starting a build.
 
 ## 8. Milestones
 
-### I1 — Selection + panel + plate
-- [ ] `plateFor(id, seed)` + `test/inspector.test.mjs` (determinism, format,
-      stability across ids; savegame id round-trip preserves the plate)
-- [ ] CPU screen-space picking (moving, parked, waiting, stranded cars)
-- [ ] Selection ring marker + panel DOM with driving/parked states (pre-fuel)
-- [ ] Browser E2E: click a car → panel opens with correct plate/type; click
-      ground → closes
+### I1 — Selection + panel + plate *(done 2026-12-27)*
+- [x] `plateFor(id, seed)` in `js/data/vehicles.js` + `test/inspector.test.mjs`
+      (format `RG 4821·KE`, determinism, ~distinctness over 3 000 ids, id
+      round-trip stability)
+- [x] CPU screen-space picking (`inspector.js pickAt`): grab sphere ≈ 3.2 m
+      around each car converted to pixels at its depth (clamped 10–60 px) —
+      zoom-independent; picks moving, parked and waiting (portal-queue) cars.
+      **Picking lives in Select mode** (buildtools' `onSelectClick` hook);
+      road tools keep their chain-click behavior.
+- [x] Selection ring marker (flat ring riding the road crest) + panel DOM
+      (`#inspector`, right side) with plate / type+color swatch / state+speed
+      vs edge limit / fuel placeholder ('—' until fuel.md F1) /
+      origin→destination / trip time vs free-flow, refreshed at 10 Hz
+- [x] Browser E2E §11: real mouse click on a driving car (tool switched to
+      Select first — the game boots with the street tool) opens the panel
+      with the correct plate/type/state, overlay in the scene, Follow works,
+      close clears selection + follow
 
-### I2 — Route overlay
-- [ ] `routemesh.js` walk of remaining `edge.pts` + destination pin, constant-
-      lift material per the z-fighting doctrine
-- [ ] Rebuild on route change/edge advance/selection; Node test for the
-      geometry walk (pure part: route→points), browser test for the visual
+### I2 — Route overlay *(done 2026-12-27)*
+- [x] `js/render/routepath.js` (pure, Node-testable): walk of the REMAINING
+      route — from the car's own arc position on its current lane, through
+      each remaining edge's lane geometry, to the destination node; y from an
+      injected sampler
+- [x] `js/render/routemesh.js`: thin ribbon (+ destination pin flag) riding
+      the road surface via `roadSurfaceY` at a CONSTANT +0.45 lift above it —
+      above the paint layer, untextured, no depth tricks (z-fighting doctrine)
+- [x] Rebuild at 4 Hz while the car drives (route re-routes and edge advances
+      show within a quarter second); hidden when parked/waiting; kept through
+      junction-crossing ('conn') frames. Node test covers the walk (start on
+      the car's lane, ends at the destination node, unknown edge ⇒ null)
 - [ ] Hover/road-stats are NOT in scope (later extension of the same panel)
 
-### I3 — Follow toggle
-- [ ] `camera.js` follow mode + cancel-on-manual-input; despawn drops follow
-- [ ] Browser E2E: follow keeps the car centered while it drives a full trip
+### I3 — Follow toggle *(done 2026-12-27)*
+- [x] `camera.js` follow mode: `setFollow(getter, onEnd)` glides the orbit
+      target onto the car each frame (orbit angle + zoom preserved); any
+      manual camera gesture (OrbitControls 'start', WASD/QERF keys) cancels it
+      and notifies the panel button; a despawned car drops follow
+- [x] Esc exits follow but keeps the selection (inspector keydown; buildtools'
+      chain-Esc is unaffected)
+- [x] Browser E2E: follow glides the orbit target onto the car (< 12 m), and
+      the close button clears selection + follow
 
 ### I4 — Fuel & service states (lands with fuel.md F1–F3)
 - [ ] Fuel bar; Low fuel → rerouting / Refueling at … / Stranded / Tow states

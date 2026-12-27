@@ -489,6 +489,58 @@ try {
   }
   await page.evaluate(() => window.__game.setTimeScale(1));
 
+  // 12. fuel F1 (doc/fuel.md): empty tanks strand driving cars on the
+  //     roadside shoulder (never blocking the lane) with broken-car bubbles;
+  //     topping the tanks back up wakes them through the regen path.
+  const drivingBefore = await page.evaluate(() => {
+    const g = window.__game;
+    let n = 0;
+    for (const c of g.fleet.cars) if (c.mode === 'lane') { c.fuel = 0; n++; }
+    return n;
+  });
+  let stranded = [];
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(500);
+    stranded = await page.evaluate(() => window.__game.fleet.cars.filter((c) => c.mode === 'stranded'));
+    if (stranded.length >= drivingBefore) break;
+  }
+  check('empty tanks strand the driving cars', drivingBefore > 0 && stranded.length >= drivingBefore);
+  check('stranded cars carry the broken-bubble state',
+    stranded.every((c) => c.bubble?.kind === 'broken'));
+  const shoulder = await page.evaluate(async () => {
+    const g = window.__game;
+    const { projectPointPath } = await import('./js/core/math2d.js');
+    const { laneOffset, ROAD_TYPES } = await import('./js/data/roads.js');
+    let ok = true;
+    for (const c of g.fleet.cars) {
+      if (c.mode !== 'stranded') continue;
+      const edge = g.graph.edges.get(c.parkEdgeId);
+      const lane = edge?.lanes[0];
+      if (!edge || !lane) { ok = false; break; }
+      const pr = projectPointPath({ x: c.x, z: c.z }, lane.pts);
+      const off = laneOffset(ROAD_TYPES[edge.type], 0);
+      if (!(pr.d > off + 1.2 && pr.d < off + 2.2)) { ok = false; break; }
+    }
+    return ok;
+  });
+  check('stranded cars sit on the shoulder, off the lane', shoulder);
+  const bubBroken = await page.evaluate(() => window.__game.bubbles.activeCount());
+  check('broken-car bubbles render above stranded cars', bubBroken > 0);
+  await page.screenshot({ path: 'test/shots/10-fuel.png' });
+  // top up the tanks (the 240 s trickle compressed) — the wake path resumes
+  // the interrupted trips
+  await page.evaluate(() => {
+    for (const c of window.__game.fleet.cars) if (c.mode === 'stranded') c.fuel = 1;
+  });
+  let stillStranded = stranded.length;
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(500);
+    stillStranded = await page.evaluate(() =>
+      window.__game.fleet.cars.filter((c) => c.mode === 'stranded').length);
+    if (stillStranded === 0) break;
+  }
+  check('refuelled stranded cars resume their trips (regen wake path)', stillStranded === 0);
+
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   check('no browser errors at end', errors.length === 0);
   if (errors.length) errors.forEach((e) => console.error('   ', e));

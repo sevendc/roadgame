@@ -181,6 +181,8 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
       stateEl.textContent = `Driving · ${Math.round(car.v * 3.6)}${limit ? ` / ${limit}` : ''} km/h`;
     } else if (car.mode === 'parked') {
       stateEl.textContent = `Parked in ${car.destDistrict ?? '—'}`;
+    } else if (car.mode === 'stranded') {
+      stateEl.textContent = 'Out of fuel — stranded';
     } else {
       stateEl.textContent = 'Idle';
     }

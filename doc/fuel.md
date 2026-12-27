@@ -23,6 +23,7 @@ savegame.js / buildtools.js).
 | Tow income | **Depot tows earn a flat fee per completed tow**; highway-spawned fallback tows earn the player nothing (municipal service) |
 | Station income | Refuel/charge fees belong to the player who built the station, regardless of who towed the car there |
 | Building availability | Fuel & Charge station placeable from the start; **Service Depot unlocks after the first station is placed** |
+| Map with NO stations at all | **F1 fail-safe**: stranded cars trickle-charge back to full over ~4 sim-minutes and resume their trip — the game must not accumulate dead cars before the service economy exists. Gated OFF (`hooks.fuelRegen === false`) once real stations exist, because refueling/towing must be the answer |
 
 ## 2. The loop
 
@@ -82,6 +83,12 @@ is lost, and the tow traffic adds wear to the network.
   outside the stop-line bound `stopOff`), and stays there indefinitely — no
   `parkUntil`. If no shoulder space is free it keeps creeping in lane until one
   frees up (rare; acceptable).
+- **F1 fail-safe (no stations yet)**: the traffic step trickle-charges
+  stranded cars `+dt / 240 s` of sim time; at full tank the car re-enters its
+  lane at its own arc position (mirroring `pullOut`, but keeping the mid-trip
+  zone fields) and continues the stored route tail. `hooks.fuelRegen === false`
+  turns the regen off — F2 passes that once the first station exists; F3's
+  tow trucks take over the recovery. The bubble stays on the whole time.
 - Bubble kind `'broken'` (new canvas icon, wrench/gas-can) while stranded;
   `'fuel'` (pump icon) while rerouting on low fuel. Same `car.bubble =
   { kind, until }` mechanism as frustration bubbles.
@@ -210,11 +217,20 @@ serviceTick(state, fleet, graph, net, econ, dt, hooks)   // every ~1 s:
 
 ## 10. Milestones
 
-### F1 — Fuel in the tank (core, mostly invisible)
-- [ ] `fuel` + `range` on cars/`VEHICLE_TYPES`; drain at `s` advancement
-- [ ] Strand transition: shoulder pull-over (mode `'stranded'`) + `'broken'` bubble
-- [ ] Node test: deterministic drain → strand, stranded car never blocks its
-      lane, parked cars don't drain
+### F1 — Fuel in the tank (core, mostly invisible) *(done 2026-12-27; record in plan.md §Fuel/F1)*
+- [x] `fuel` + `range` on cars/`VEHICLE_TYPES`; drain at `s` advancement
+- [x] Low-fuel bubble (`'fuel'` pump icon) below the 25 % threshold — the
+      "driver decided it's a problem" moment the owner asked for
+- [x] Strand transition: shoulder pull-over (mode `'stranded'`) + `'broken'`
+      bubble, refreshed on a per-id stagger so a mass breakdown doesn't eat
+      the bubble pool
+- [x] Regen fail-safe: `+dt/240 s` trickle, wake via `unstrandCar` (keeps the
+      interrupted trip and its zone fields), `hooks.fuelRegen === false` gate
+- [x] Node test: `test/fuel.test.mjs` (26 checks: drain monotone + range rate,
+      parked cars don't drain, bubble arm/re-arm with cooldown, strand
+      geometry (on the shoulder, short of the pad, lane container free),
+      trip-field preservation, wake + resume, regen gate, savegame
+      round-trip incl. pre-fuel saves)
 
 ### F2 — Fuel & Charge station
 - [ ] Station factory (`houses.js`) + label sprite; placement tool +

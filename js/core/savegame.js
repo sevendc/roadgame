@@ -114,6 +114,8 @@ export function applyGame(save, { districts, net, graph, econ, fleet, dem }) {
     if (!veh) continue;
     car.veh = veh;
     car.container = null;
+    // pre-fuel saves (v3 without the fuel field) start with a full tank
+    car.fuel = c.fuel ?? 1;
     // mid-crossing cars: re-derive the connector from the (id-stable) graph
     if (car.mode === 'conn') {
       const conn = getConn(graph, car.edgeId, car.laneIdx, car.nextEdgeId, car.nextLaneIdx);

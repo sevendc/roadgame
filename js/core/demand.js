@@ -146,6 +146,7 @@ export function seedResidents(dem, net, graph, fleet, perDistrict = 12, only = n
           parkEdgeId: spot.edgeId, parkNode: spot.parkNode,
           parkUntil: fleet.simT + 4 + Math.random() * 26, // staggered wake-up
           parkRetries: 0,
+          fuel: 1,
           destDistrict: name, exitTrip: false,
           x: spot.x, z: spot.z, hx: Math.sin(spot.angle), hz: Math.cos(spot.angle),
         });

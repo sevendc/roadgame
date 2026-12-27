@@ -3,7 +3,7 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + M1.6 + M2/G1–G3 (growth engine, budding, one-block map) done** · Last updated: 2026-12-27
+Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1 done** · Last updated: 2026-12-27
 
 > Next up: **Growing Districts** — G1 (block lattice, runtime
 > district registry, type-based demand), G2 (growth engine + one-block
@@ -270,6 +270,42 @@ building factory, applied to the fleet:
   and waiting cars from their position — stable frame to frame.
 
 ### M2/G1 — Districts become runtime state (done 2026-12-26)
+
+### Fuel/F1 — fuel in the tank (done 2026-12-27)
+
+Every car carries `fuel ∈ [0,1]` drained by **distance driven** (Phase C:
+`fuel -= ds / veh.range`; idling and braking are free). `VEHICLE_TYPES` gain
+`range` (cityCar/wagon 2400 m, ev 1900, van 2800, boxTruck/heavyTruck 3200).
+
+- **Low-fuel bubble** (`traffic.js` Phase D): below `FUEL_LOW = 0.25` a driving
+  car pops a `'fuel'` pump bubble, rate-limited by the same 8 s per-car
+  cooldown as the angry bubble — the visible "driver decided it's a problem"
+  signal (owner request).
+- **Stranding**: at empty (checked in Phase A), `strandCar` mirrors `parkCar`'s
+  shoulder geometry at the car's own arc position — mode `'stranded'`, off the
+  lane (`laneOffset + 1.6`), short of the junction pad, lane container freed so
+  followers just drive past. The `'broken'` bubble (new icon in `bubbles.js`)
+  stays visible, refreshed every ~4 s staggered by `car.id` so a mass
+  breakdown can't eat the 26-sprite pool. Route/trip fields (`destNode`,
+  `route`, `originDistrict`/`destDistrict`, `exitTrip`) are untouched.
+- **Regen fail-safe** (owner decision — a stationless map must stay playable):
+  the Phase D tail trickle-charges stranded cars `+dt / FUEL_REGEN_S(240 s)`;
+  at full, `unstrandCar` re-enters the lane at the car's own arc position
+  (spot-clearness check, mirrors `pullOut`) and continues the stored route
+  tail — mid-trip zone fields are NOT rewritten (no new departure, fare zone
+  intact), and a network change while stranded falls back to a fresh
+  `findRoute`. `hooks.fuelRegen === false` disables the whole pass — F2
+  (stations) will pass it.
+- **Bookkeeping**: new `'stranded'` mode is skipped by Phases A/B/C/D driving
+  logic and by `parkedPhase` (demand.js untouched — it filters on
+  `mode === 'parked'`); `repairFleet` treats stranded cars like parked ones
+  (spot-edge survival check via `parkEdgeId`). `spawnCar`, `seedResidents`
+  and `applyGame` all set `fuel: 1` (pre-fuel saves restore full tanks).
+- **Inspector tie-in**: the panel's fuel row shows the real percentage now;
+  the state line reads "Out of fuel — stranded".
+- **Tests**: `test/fuel.test.mjs` (wired into `npm test`); browser E2E §12
+  strands the whole fleet, asserts shoulder geometry + broken bubbles, and
+  drives the wake path via the regen condition.
 
 ### M2/G2 — The growth engine + one-block map (done 2026-12-26)
 

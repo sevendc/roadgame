@@ -132,6 +132,64 @@ function drawBubbleIcon(ctx, kind, cx, cy) {
       ctx.arc(cx + dx, cy - 18, r, 0, Math.PI * 2);
       ctx.stroke();
     }
+  } else if (kind === 'fuel') {
+    // low fuel: a fuel pump with a low gauge needle
+    ctx.fillStyle = '#c9803e';
+    ctx.fillRect(cx - 16, cy - 12, 22, 32); // pump body
+    ctx.strokeStyle = ink;
+    ctx.strokeRect(cx - 16, cy - 12, 22, 32);
+    ctx.fillStyle = '#2a3f52'; // gauge window
+    ctx.fillRect(cx - 11, cy - 7, 12, 10);
+    ctx.strokeStyle = '#ff4a3a'; // needle pointing low
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx - 5, cy - 2);
+    ctx.lineTo(cx + 0.5, cy - 5);
+    ctx.stroke();
+    // hose + nozzle
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx + 6, cy - 2);
+    ctx.quadraticCurveTo(cx + 20, cy - 2, cx + 20, cy + 6);
+    ctx.stroke();
+    ctx.fillStyle = ink;
+    ctx.fillRect(cx + 16, cy + 6, 8, 12);
+    ctx.fillStyle = '#ff4a3a'; // the low-fuel warning
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('E', cx + 14, cy + 16);
+  } else if (kind === 'broken') {
+    // out of fuel / broken down: a sad car front + a red wrench
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(cx - 20, cy - 2, 40, 14); // body
+    ctx.fillStyle = '#9aa7b2';
+    ctx.fillRect(cx - 14, cy - 12, 28, 10); // roof
+    ctx.strokeRect(cx - 14, cy - 12, 28, 10);
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.arc(cx - 10, cy + 14, 5, 0, Math.PI * 2);
+    ctx.arc(cx + 10, cy + 14, 5, 0, Math.PI * 2);
+    ctx.fill();
+    // steam from the hood + wrench
+    ctx.strokeStyle = '#9aa7b2';
+    ctx.beginPath();
+    ctx.arc(cx - 6, cy - 20, 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#d64541';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(cx + 14, cy - 22);
+    ctx.lineTo(cx + 24, cy - 10);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx + 11, cy - 24, 4.5, 0.4, 2.6);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx + 27, cy - 8, 4.5, 3.5, 5.7);
+    ctx.stroke();
   }
 }
 

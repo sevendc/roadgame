@@ -17,6 +17,7 @@
 import { restoreSegments } from './roadgraph.js';
 import { getConn } from './traffic.js';
 import { makeDistrict, TYPE_COLORS, rectFromCells, deriveAnchors } from './districts.js';
+import { STATION_COST } from './service.js';
 import { VEHICLE_TYPES } from '../data/vehicles.js';
 
 export const SAVE_KEY = 'roadgame.save.v1';
@@ -33,7 +34,7 @@ const SAVE_VERSION = 3;
 // cyclic, and a pure function of the lane graph)
 const CAR_SKIP = new Set(['veh', 'container', 'conn']);
 
-export function captureGame({ seed, districts, net, econ, fleet, dem }) {
+export function captureGame({ seed, districts, net, econ, fleet, dem, service = null }) {
   return {
     v: SAVE_VERSION,
     seed,
@@ -46,9 +47,15 @@ export function captureGame({ seed, districts, net, econ, fleet, dem }) {
       name: d.name, type: d.type, color: d.color,
       cells: [...d.cells], meter: d.growth.meter, need: d.growth.need,
     })),
+    // player-placed Fuel & Charge stations (fuel.md F2): id/name/lot position
+    // + the driveway anchor point, so applyGame can re-register the anchors
+    stations: service
+      ? service.stations.map((s) => ({ id: s.id, name: s.name, kind: s.kind, x: s.x, z: s.z, anchorPt: s.anchorPt, costPaid: s.costPaid }))
+      : [],
     econ: {
       budget: econ.budget, spent: econ.spent, earned: econ.earned,
       trips: econ.trips, tripTimeSum: econ.tripTimeSum, simT: econ.simT,
+      fuelEarned: econ.fuelEarned ?? 0,
       arrivals: [...econ.arrivals], nodeArrivals: [...econ.nodeArrivals],
     },
     cars: fleet.cars.map((c) => {
@@ -72,7 +79,7 @@ export function captureGame({ seed, districts, net, econ, fleet, dem }) {
 // seedResidents (the saved fleet replaces the freshly seeded one); the
 // caller then re-registers anchors (districts' are re-derived here, portals
 // come from the map) and rebuilds the lane graph.
-export function applyGame(save, { districts, net, graph, econ, fleet, dem }) {
+export function applyGame(save, { districts, net, graph, econ, fleet, dem, service = null }) {
   if (!save || save.v !== SAVE_VERSION) return false;
 
   restoreSegments(net, save.segments ?? []);
@@ -102,8 +109,22 @@ export function applyGame(save, { districts, net, graph, econ, fleet, dem }) {
     econ.trips = save.econ.trips ?? 0;
     econ.tripTimeSum = save.econ.tripTimeSum ?? 0;
     econ.simT = save.econ.simT ?? 0;
+    econ.fuelEarned = save.econ.fuelEarned ?? 0;
     econ.arrivals = new Map(save.econ.arrivals ?? []);
     econ.nodeArrivals = new Map(save.econ.nodeArrivals ?? []);
+  }
+
+  // player-placed stations (fuel.md F2): restore the registry; the driveway
+  // anchors are re-registered by the caller (ensureAnchors with
+  // stationHolders) once the segments — including the driveway splits — are
+  // back in the net
+  if (service && save.stations?.length) {
+    service.stations = save.stations.map((s) => ({
+      id: s.id, name: s.name, kind: s.kind ?? 'fuel',
+      x: s.x, z: s.z, anchorPt: { x: s.anchorPt.x, z: s.anchorPt.z },
+      costPaid: s.costPaid ?? STATION_COST,
+    }));
+    service.nextId = Math.max(service.nextId, ...service.stations.map((s) => s.id + 1));
   }
 
   fleet.cars.length = 0;

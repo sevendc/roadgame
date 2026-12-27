@@ -3,7 +3,7 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1 done** · Last updated: 2026-12-27
+Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2 done** · Last updated: 2026-12-27
 
 > Next up: **Growing Districts** — G1 (block lattice, runtime
 > district registry, type-based demand), G2 (growth engine + one-block
@@ -306,6 +306,47 @@ Every car carries `fuel ∈ [0,1]` drained by **distance driven** (Phase C:
 - **Tests**: `test/fuel.test.mjs` (wired into `npm test`); browser E2E §12
   strands the whole fleet, asserts shoulder geometry + broken bubbles, and
   drives the wake path via the regen condition.
+
+### Fuel/F2 — Fuel & Charge station (done 2026-12-27)
+
+Player-placed dual station (`js/core/service.js`, `js/render/stations.js`):
+
+- **Placement**: a `⛽ Station` tool in the toolbar (buildtools gains a
+  click-to-place tool family: ghost lot footprint hover preview tinted by the
+  live validation, right-click/Esc cancels). `canPlaceStation` requires street
+  frontage (lot center ≤ ~22 m from a road centerline, ≥ road half-width +
+  1.5 m off it, ≥ 6 m from a node so the driveway anchor can split the
+  interior), buildable land (water/steep), and no building-obstacle overlap.
+  Cost $1 500 through `charge()`; the station registry is new saved state
+  (capture/apply + `stationHolders` re-registration on restore).
+- **No new lane-graph concepts**: `placeStation` splits the adjacent road at
+  the driveway point via the normal `ensureAnchors` path and registers the
+  anchor group `Fuel & Charge <n>` — cars route to that node and refuel on
+  the adjacent shoulder (the v1 simplification from fuel.md §5: capacity is
+  soft, 3 concurrent refuels; over-capacity arrivals queue on the shoulder).
+- **The service tick** (`serviceTick`, runs after demandTick, before
+  trafficStep): low-fuel cars (fuel < 0.25, no stop yet, ~2 s per-car cadence)
+  reroute to the nearest reachable station with a free slot — the original
+  destination parked in `car.refuelDestNode`; refuel completions pay the flat
+  fee (`REFUEL_FEE`: $10 car/wagon, $6 EV, $14 van, $18 boxTruck, $24 heavy —
+  through the new `economy.earn(econ, amt, 'fuel')` counter), fill the tank,
+  and resume the interrupted trip from the shoulder (`resumeRoute` keeps the
+  mid-trip zone fields — same trip, the delay eats the speed bonus).
+- **Arrival hook split** (traffic.js Phase A): `car.fuelStop` arrivals go to
+  `hooks.onFuelArrive` — the car parks via the now-exported `parkCar` with
+  its slot timer (8 s gas / 16 s EV) owned by the service tick;
+  `parkedPhase` skips fuelStop/refuel cars (no resident re-roll).
+- **Render**: `createGasStation(seed)` part spec in houses.js (apron, canopy
+  on 4 columns, 2 pump islands, shop, price sign, deterministic) placed by a
+  small dedicated renderer (plain meshes — stations are rare) facing its
+  driveway + a "⛽ Fuel & Charge n" label sprite. Inspector panel: "Refueling
+  at …" state, live fuel %.
+- **Regen gate timing** (revised): the F1 trickle stays ON through F2 — with
+  stations but no tow trucks (F3), a stranded car must still recover; the
+  gate (`hooks.fuelRegen === false`) flips when towing lands.
+- **Tests**: `test/service.test.mjs` wired into `npm test`; browser E2E §13
+  (real placement click → registry/split/budget/anchor assertions, then a
+  forced-low car drives reroute → park → fee → resume at 4× sim speed).
 
 ### M2/G2 — The growth engine + one-block map (done 2026-12-26)
 

@@ -8,6 +8,7 @@ import { N8AOPass } from 'n8ao';
 import { createCamera } from './render/camera.js';
 import { createCityScene, rebuildRoads, disposeRoads, createTrees, createBuildings } from './render/citymesh.js';
 import { createVehicleRenderer } from './render/vehicles.js';
+import { createStationRenderer } from './render/stations.js';
 import { createBubbles } from './render/bubbles.js';
 import { createInspector } from './ui/inspector.js';
 import { createHUD } from './ui/hud.js';
@@ -20,7 +21,8 @@ import { setFlatZones } from './core/terrain.js';
 import { mulberry32 } from './core/math2d.js';
 import { createFleet, trafficStep, repairFleet } from './core/traffic.js';
 import { createDemand, demandTick, seedResidents, refreshDemand } from './core/demand.js';
-import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime } from './core/economy.js';
+import { createService, serviceTick, serviceFuelArrive, stationHolders, placeStation, canPlaceStation, STATION_COST } from './core/service.js';
+import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime, charge } from './core/economy.js';
 import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.js';
 
 // --- renderer / scene -------------------------------------------------------
@@ -76,15 +78,21 @@ let graph = buildGraph(net);
 const econ = createEconomy(map.budget);
 const fleet = createFleet();
 const dem = createDemand(map, districts);
+// roadside service (fuel.md F2): player-placed Fuel & Charge stations
+const service = createService(mulberry32(seed ^ 0x2f1b3a7d));
 // growth engine (G2): delivered arrivals make districts annex adjacent cells
 const growth = createGrowth(districts, mulberry32(seed ^ 0x9e3779b9));
 // restore the saved session (if any) — segments with stable ids, districts,
 // economy, demand queue and the whole fleet, before the scene is built
 let restored = false;
 if (bootSave) {
-  restored = applyGame(bootSave, { districts, net, graph, econ, fleet, dem });
+  restored = applyGame(bootSave, { districts, net, graph, econ, fleet, dem, service });
   if (restored) {
-    ensureAnchors(net, [...districts.anchorHolders(), ...(map.extraAnchors ?? [])]);
+    ensureAnchors(net, [
+      ...districts.anchorHolders(),
+      ...(map.extraAnchors ?? []),
+      ...stationHolders(service), // station driveway splits live in the saved segments
+    ]);
     // terrain flats follow the restored cells (createMapNetwork registered
     // the SEED rects; the scene below must sample the restored heights)
     setFlatZones(districts.rects());
@@ -133,7 +141,7 @@ composer.addPass(new SMAAPass(window.innerWidth * renderer.getPixelRatio(), wind
 // anyone opening that link reproduces the exact same city, roads, economy
 // and traffic. Debug helpers: __game.saveGame() / clearSave() / saveLink().
 function saveGame() {
-  const data = captureGame({ seed, districts, net, econ, fleet, dem });
+  const data = captureGame({ seed, districts, net, econ, fleet, dem, service });
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); }
   catch (e) { console.warn('autosave failed (storage quota?)', e); }
   return data;
@@ -214,6 +222,9 @@ window.addEventListener('keydown', (e) => {
 
 const buildings = createBuildings(scene, districts, net);
 const trees = createTrees(scene, net, districts);
+// Fuel & Charge stations (player-placed, fuel.md F2)
+const stationRenderer = createStationRenderer(scene);
+stationRenderer.sync(service.stations);
 // static parked cars: seeded by the session so a restored save renders the
 // same parked fleet (cosmetic, but restores should match)
 vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
@@ -224,7 +235,7 @@ const inspector = createInspector({
   scene,
   camera: cam.camera,
   domElement: renderer.domElement,
-  getState: () => ({ fleet, dem, graph, seed }),
+  getState: () => ({ fleet, dem, graph, seed, service }),
   camRig: cam,
 });
 
@@ -234,23 +245,37 @@ const state = {
   districtRects: () => districts.rects(),
 };
 
-const build = createBuildTools({
-  scene,
-  camera: cam.camera,
-  domElement: renderer.domElement,
-  getState: () => ({ net, segMeshes: roads.segMeshes, buildings: state.buildings, districtRects: state.districtRects, controls: cam.controls }),
-  econ,
-  hud,
-  // Select-mode left clicks pick cars (inspector.md I1)
-  onSelectClick: (e) => inspector.pickAt(e),
-  onChange: () => {
+  // network rebuild shared by the build tools and station placement
+  function rebuildNetwork() {
     graph = buildGraph(net);
     repairFleet(fleet, graph, net);
     disposeRoads(scene, roads);
     roads = rebuildRoads(scene, net);
     trees.update(net);
-  },
-});
+  }
+  const build = createBuildTools({
+    scene,
+    camera: cam.camera,
+    domElement: renderer.domElement,
+    getState: () => ({ net, segMeshes: roads.segMeshes, buildings: state.buildings, districtRects: state.districtRects, controls: cam.controls }),
+    econ,
+    hud,
+    // Select-mode left clicks pick cars (inspector.md I1)
+    onSelectClick: (e) => inspector.pickAt(e),
+    // Station-tool clicks place a Fuel & Charge station (fuel.md F2)
+    onStationClick: (p) => {
+      const v = canPlaceStation(net, p.x, p.z, state.buildings());
+      if (!v.ok) { hud.toast(v.reason); return; }
+      if (!charge(econ, STATION_COST)) { hud.toast('Not enough budget'); return; }
+      const st = placeStation(service, net, p.x, p.z, v.anchorPt);
+      rebuildNetwork();
+      stationRenderer.sync(service.stations);
+      hud.toast(`${st.name} built — drivers can refuel here ($${STATION_COST})`, false);
+    },
+    onChange: () => {
+      rebuildNetwork();
+    },
+  });
 // the HUD Undo/Done buttons back up Esc/Backspace on touch screens and trackpads
 hud.setBuildActions(() => build.undo(), () => build.cancel());
 
@@ -273,6 +298,8 @@ window.__game = {
   dem,
   bubbles,
   inspector,
+  service,
+  stationRenderer,
   camera: cam.camera,
   controls: cam.controls,
   cityFx,
@@ -352,8 +379,13 @@ function stepSim(dt) {
     onTick: () => { cityFx.updateBars(districts); },
   });
   demandTick(dem, net, graph, fleet, dt);
+  // roadside service (fuel.md F2): low-fuel reroute + refuel completions —
+  // runs before trafficStep so a re-routed car drives its new leg this step
+  serviceTick(service, fleet, graph, net, econ, dt);
   trafficStep(fleet, graph, dt, {
     onArrive: (car) => { onTrip(econ, car, fleet.simT); },
+    // a car arriving at its refuel stop parks there instead of paying a fare
+    onFuelArrive: (car, edge, lane) => { serviceFuelArrive(service, fleet, car, edge, lane); },
     onBlocked: () => {},
   });
 }

@@ -351,7 +351,9 @@ export function findLeader(fleet, car, graph) {
 // Park an arrived car beside the road near its destination anchor. Resident
 // cars rest here and are reactivated by demand.js (parkedPhase) for their next
 // trip; portal-destination trips never park — they despawn (leave the map).
-function parkCar(fleet, car, edge, lane) {
+// Exported for service.js (F2): a car arriving at a refuel stop parks the same
+// way, with its slot timer owned by the service tick.
+export function parkCar(fleet, car, edge, lane) {
   const def = ROAD_TYPES[edge.type];
   // park just beside where the car actually stopped (no backward jump to a
   // fixed spot near the anchor — the arrival should read as a smooth stop),
@@ -550,6 +552,9 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
       if (car.s > lane.length) {
         const nextIdx = car.edgeIdx + 1;
         if (nextIdx >= car.route.length) {
+          // fuel-stop arrival (F2): the refuel service owns the parking +
+          // slot timer; no fare, no resident re-roll
+          if (car.fuelStop) { hooks.onFuelArrive?.(car, edge, lane); continue; }
           // arrived: pay out, then either leave the map (portal trip) or park
           // beside the road and wait for the next resident trip
           hooks.onArrive?.(car);

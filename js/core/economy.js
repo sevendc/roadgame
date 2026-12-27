@@ -7,8 +7,10 @@ export function createEconomy(budget) {
     earned: 0,
     trips: 0,
     tripTimeSum: 0,
-    events: [],       // { t, amt } for income/min (sim time)
+    events: [],       // { t, amt, kind? } for income/min (sim time); kind
+                      // splits service income ('fuel', later 'tow') from fares
     simT: 0,
+    fuelEarned: 0,    // fuel.md F2: refuel/charge fees (station income)
     // growth feed (G2, doc/growth.md §4): completed trips that CROSSED a
     // zone boundary fill the destination district's growth meter (ambient
     // self-loops don't — an unconnected district must not grow on its own
@@ -33,6 +35,17 @@ export function charge(econ, amount) {
 export function refund(econ, amount) {
   econ.budget += amount;
   econ.spent -= amount;
+}
+
+// Service income (fuel.md): refuel fees now, tow fees later. Splits from trip
+// fares into kind-specific counters; events carry the kind for the income
+// graph to break down later.
+export function earn(econ, amount, kind = 'trip') {
+  econ.budget += amount;
+  econ.earned += amount;
+  if (kind === 'fuel') econ.fuelEarned = (econ.fuelEarned ?? 0) + amount;
+  econ.events.push({ t: econ.simT, amt: amount, kind });
+  while (econ.events.length && econ.events[0].t < econ.simT - 120) econ.events.shift();
 }
 
 // Payout on trip completion: base fare × speed bonus.

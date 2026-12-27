@@ -179,6 +179,9 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
       const edge = st.graph.edges.get(car.edgeId);
       const limit = edge ? Math.round(edge.speed * 3.6) : null;
       stateEl.textContent = `Driving · ${Math.round(car.v * 3.6)}${limit ? ` / ${limit}` : ''} km/h`;
+    } else if (car.mode === 'parked' && car.fuelStop) {
+      const station = st.service.stations.find((s) => s.id === car.fuelStop);
+      stateEl.textContent = station ? `Refueling at ${station.name}` : 'Refueling';
     } else if (car.mode === 'parked') {
       stateEl.textContent = `Parked in ${car.destDistrict ?? '—'}`;
     } else if (car.mode === 'stranded') {

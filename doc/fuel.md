@@ -23,7 +23,7 @@ savegame.js / buildtools.js).
 | Tow income | **Depot tows earn a flat fee per completed tow**; highway-spawned fallback tows earn the player nothing (municipal service) |
 | Station income | Refuel/charge fees belong to the player who built the station, regardless of who towed the car there |
 | Building availability | Fuel & Charge station placeable from the start; **Service Depot unlocks after the first station is placed** |
-| Map with NO stations at all | **F1 fail-safe**: stranded cars trickle-charge back to full over ~4 sim-minutes and resume their trip — the game must not accumulate dead cars before the service economy exists. Gated OFF (`hooks.fuelRegen === false`) once real stations exist, because refueling/towing must be the answer |
+| Map with NO stations at all | **F1 fail-safe**: stranded cars trickle-charge back to full over ~4 sim-minutes and resume their trip — the game must not accumulate dead cars before the service economy exists. Gated OFF (`hooks.fuelRegen === false`) once **towing exists (F3)** — until then stranding must always have a recovery path; with stations but no tows (F2), low-fuel cars reroute to stations so stranding becomes rare |
 
 ## 2. The loop
 
@@ -87,8 +87,10 @@ is lost, and the tow traffic adds wear to the network.
   stranded cars `+dt / 240 s` of sim time; at full tank the car re-enters its
   lane at its own arc position (mirroring `pullOut`, but keeping the mid-trip
   zone fields) and continues the stored route tail. `hooks.fuelRegen === false`
-  turns the regen off — F2 passes that once the first station exists; F3's
-  tow trucks take over the recovery. The bubble stays on the whole time.
+  turns the regen off — the gate flips in **F3** (towing), not F2: until tows
+  exist, stranding must keep a recovery path; with stations but no tows,
+  low-fuel cars reroute to stations so stranding becomes rare. The bubble
+  stays on the whole time.
 - Bubble kind `'broken'` (new canvas icon, wrench/gas-can) while stranded;
   `'fuel'` (pump icon) while rerouting on low fuel. Same `car.bubble =
   { kind, until }` mechanism as frustration bubbles.
@@ -232,13 +234,34 @@ serviceTick(state, fleet, graph, net, econ, dt, hooks)   // every ~1 s:
       trip-field preservation, wake + resume, regen gate, savegame
       round-trip incl. pre-fuel saves)
 
-### F2 — Fuel & Charge station
-- [ ] Station factory (`houses.js`) + label sprite; placement tool +
-      validation + `charge()` + obstacle registration
-- [ ] Anchor registration on the adjacent road; low-fuel reroute; pump slots,
-      fees, resume-trip flow; `parkedPhase` skip
-- [ ] Node + browser tests: reroute under threshold, refuel pays, trip resumes
-      to original destination
+### F2 — Fuel & Charge station *(done 2026-12-27; record in plan.md §Fuel/F2)*
+- [x] Station factory (`houses.js` `createGasStation(seed)`: apron, canopy on
+      4 columns, 2 pump islands, shop box, price sign — deterministic per
+      seed) + label sprite; placement tool (`fuelStation` in the HUD toolbar:
+      ghost-lot hover preview tinted by the live validation, click to place)
+- [x] Validation + `charge()` + obstacle registration: `canPlaceStation`
+      (frontage ≤ ~22 m from a road stretch, ≥ road half-width + 1.5 m off the
+      centerline, ≥ 6 m from a node, water/steep/building-obstacle checks);
+      `js/core/service.js` registry + `placeStation` splits the adjacent road
+      via `ensureAnchors` and registers the anchor group `Fuel & Charge <n>`
+- [x] Low-fuel reroute (serviceTick, ~2 s per-car cadence): below FUEL_LOW a
+      driving car heads for the nearest reachable station with a free slot;
+      at capacity (3 soft slots) it keeps driving; the original destination
+      is parked in `refuelDestNode`
+- [x] Refuel stop: arrival hook split (`onFuelArrive` in traffic.js Phase A) —
+      the car parks via `parkCar` on the shoulder, occupies the pump for
+      REFUEL_S (8 s gas) / CHARGE_S (16 s EV), pays the flat fee through
+      `economy.earn(econ, fee, 'fuel')`, tops the tank, and resumes the
+      interrupted trip (zone fields preserved, same speed-bonus hit as any
+      delay); `parkedPhase` skips fuelStop/refuel cars
+- [x] Node test `test/service.test.mjs` (~35 checks: factory determinism,
+      validation matrix, driveway split + routable anchor, reroute/no-reroute,
+      soft capacity, arrive→fee→resume, EV timing, savegame round-trip incl.
+      anchor re-registration); browser E2E §13 places a station with real
+      clicks and drives one car through reroute → park → fee → resume
+- Deferred to F5: bulldozing stations, per-station fee variation, the
+  "⛽ queued at station" queued-car slot-wait polish (over-capacity arrivals
+  currently queue implicitly on the shoulder)
 
 ### F3 — Towing
 - [ ] `towTruck` vehicle type + `cars.js` factory + hitched-car rendering

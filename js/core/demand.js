@@ -203,6 +203,8 @@ export function demandTick(dem, net, graph, fleet, dt) {
 function parkedPhase(dem, net, graph, fleet) {
   for (const car of fleet.cars) {
     if (car.mode !== 'parked' || fleet.simT < car.parkUntil) continue;
+    // a refuel stop (F2) is owned by the service tick — not a resident wake
+    if (car.fuelStop || car.refuelDestNode) continue;
     const options = dem.routes.filter((r) => r.from === car.destDistrict);
     let placed = false;
     for (let attempt = 0; attempt < 4 && options.length; attempt++) {

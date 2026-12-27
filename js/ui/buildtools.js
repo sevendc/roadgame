@@ -24,8 +24,9 @@
 import * as THREE from 'three';
 import { CELL, dist, arcPoints, projectPointPath, segSegIntersect } from '../core/math2d.js';
 import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, nearMissExtend, commitPath } from '../core/roadgraph.js';
-import { isWater, height } from '../core/terrain.js';
+import { isWater, height, groundHeight } from '../core/terrain.js';
 import { charge, refund } from '../core/economy.js';
+import { canPlaceStation } from '../core/service.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 import { ribbonGeometry, ROUGH_AMP } from '../render/citymesh.js';
 
@@ -68,7 +69,7 @@ const MAX_BEND = 0.45;    // max bulge as a fraction of chord length
 const BEND_STEP = 6;      // meters of bulge per 100 px of scroll (≈ one wheel notch)
 const CLICK_PX = 8;       // screen-space threshold that separates a click from a drag
 
-export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange, onSelectClick = null }) {
+export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange, onSelectClick = null, onStationClick = null }) {
   const raycaster = new THREE.Raycaster();
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const pointer = new THREE.Vector2();
@@ -93,6 +94,15 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   anchorMarker.position.y = 0.15;
   anchorMarker.visible = false;
   scene.add(anchorMarker);
+
+  // fuel-station placement preview (fuel.md F2): a translucent lot footprint,
+  // green where the validation passes, red where it fails
+  const stationPreview = new THREE.Mesh(
+    new THREE.BoxGeometry(19, 0.5, 14),
+    new THREE.MeshBasicMaterial({ color: 0x8ee6a1, transparent: true, opacity: 0.4, depthWrite: false }),
+  );
+  stationPreview.visible = false;
+  scene.add(stationPreview);
 
   let dragging = false;
   let startPt = null;
@@ -326,6 +336,14 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       if (onSelectClick) onSelectClick(e);
       return;
     }
+    if (tool === 'fuelStation') {
+      // click-to-place: validation + charge + registry happen in main.js
+      endChain();
+      stationPreview.visible = false;
+      const p = groundPoint(e);
+      if (p && onStationClick) onStationClick(p);
+      return;
+    }
     if (tool === 'bulldoze') { endChain(); doze(groundPoint(e)); return; }
     if (chain && chain.tool !== tool) endChain(); // switched road type → chain is stale
     const p = groundPoint(e);
@@ -366,6 +384,17 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     }
     // idle: chain preview, or just the hover snap indicator
     const tool = hud.tool;
+    if (tool === 'fuelStation') {
+      clearPreview();
+      snapMarker.visible = false;
+      // ghost lot footprint, tinted by the live validation
+      const v = canPlaceStation(getState().net, p.x, p.z, getState().buildings());
+      stationPreview.material.color.setHex(v.ok ? 0x8ee6a1 : 0xff5a4f);
+      stationPreview.position.set(p.x, groundHeight(p.x, p.z) + 0.25, p.z);
+      stationPreview.visible = true;
+      return;
+    }
+    stationPreview.visible = false;
     if (chain && chain.tool === tool) {
       const raw = constrainEnd(chain.anchor, p);
       evaluatePath(chain.anchor, raw, bend); // preview only; commit happens on click

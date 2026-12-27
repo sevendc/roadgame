@@ -541,6 +541,101 @@ try {
   }
   check('refuelled stranded cars resume their trips (regen wake path)', stillStranded === 0);
 
+  // 13. Fuel & Charge station (fuel.md F2): place one with the station tool
+  //     next to a road, then force a car's tank low — it must reroute to the
+  //     station, park for its slot, pay the fee, and resume its trip.
+  await page.evaluate(() => {
+    window.__game.setTimeScale(0);
+    window.__game.econ.budget += 5000; // headroom for the placement
+  });
+  await page.click('#toolbar button[data-tool="fuelStation"]');
+  const spot = await page.evaluate(() => {
+    const g = window.__game;
+    // a lot beside the straight connector between two anchors (any segment
+    // with a mid-span point ~14 m off the centerline)
+    for (const seg of g.net.segments.values()) {
+      if (seg.locked) continue;
+      const a = seg.pts[0], b = seg.pts.at(-1);
+      const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
+      const len = Math.hypot(b.x - a.x, b.z - a.z);
+      if (len < 80) continue;
+      const nx = -(b.z - a.z) / len, nz = (b.x - a.x) / len; // left normal
+      return { x: mx + nx * 16, z: mz + nz * 16 };
+    }
+    return null;
+  });
+  check('a placeable lot was found in-page', !!spot);
+  if (spot) {
+    const scr = await page.evaluate((p) => window.__game.worldToScreen(p.x, p.z), spot);
+    const before = await page.evaluate(() => ({
+      segs: window.__game.net.segments.size,
+      budget: window.__game.econ.budget,
+      stations: window.__game.service.stations.length,
+    }));
+    await page.mouse.click(scr.x, scr.y);
+    await page.waitForTimeout(300);
+    const placed = await page.evaluate(() => {
+      const g = window.__game;
+      const st = g.service.stations[g.service.stations.length - 1];
+      const keys = st ? g.net.anchors.get(st.name) : null;
+      const mesh = g.scene.children.find((o) => o.isGroup && o.children.some((c) => c.isSprite));
+      return {
+        stations: g.service.stations.length,
+        segs: g.net.segments.size,
+        budget: g.econ.budget,
+        anchorOk: !!keys && keys.length === 1 && g.graph.nodes.has(keys[0]),
+        rendered: !!g.scene.children.find((o) => o.type === 'Group' && o.children.length > 5),
+      };
+    });
+    check('station placed (registry grew, road split, budget charged)',
+      placed.stations === before.stations + 1 && placed.segs > before.segs
+        && placed.budget === before.budget - 1500);
+    check('driveway anchor registered and routable', placed.anchorOk);
+    check('station rendered in the scene', placed.rendered);
+    await page.screenshot({ path: 'test/shots/11-station.png' });
+
+    // force a driving car low → it must reroute to the station. Headless runs
+    // the sim below real time — run at 4× and poll generously.
+    const fuelCarId = await page.evaluate(() => {
+      const g = window.__game;
+      const car = g.fleet.cars.find((c) => c.mode === 'lane');
+      car.fuel = 0.24; // below FUEL_LOW, enough range to reach the station
+      g.setTimeScale(4);
+      return car.id;
+    });
+    let parked = false, refueled = false, feeSeen = false;
+    for (let i = 0; i < 90; i++) {
+      await page.waitForTimeout(1000);
+      const st = await page.evaluate((id) => {
+        const g = window.__game;
+        const car = g.fleet.byId.get(id);
+        if (!car) return { gone: true };
+        return {
+          mode: car.mode, fuelStop: car.fuelStop, fuel: car.fuel,
+          fee: g.econ.fuelEarned, stranded: car.mode === 'stranded',
+        };
+      }, fuelCarId);
+      if (st.gone || st.stranded) break;
+      if (st.fuelStop && st.mode === 'parked' && !parked) {
+        parked = true;
+        check('low-fuel car parked at the station for its slot', true);
+      }
+      if (parked && !st.fuelStop && st.fuel > 0.9) { refueled = true; }
+      if (st.fee > 0) { feeSeen = true; }
+      if (refueled && feeSeen) break;
+    }
+    await page.evaluate(() => window.__game.setTimeScale(1));
+    const finalFuel = await page.evaluate((id) => {
+      const g = window.__game;
+      const car = g.fleet.byId.get(id);
+      return { fuel: car?.fuel ?? 0, fee: g.econ.fuelEarned, stop: car?.fuelStop ?? null };
+    }, fuelCarId);
+    check('the car refuelled at the station (tank full, stop released)',
+      parked && refueled && finalFuel.fuel > 0.9);
+    check('the refuel fee was credited (fuel income)', feeSeen && finalFuel.fee >= 10);
+  }
+  await page.evaluate(() => window.__game.setTimeScale(1));
+
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   check('no browser errors at end', errors.length === 0);
   if (errors.length) errors.forEach((e) => console.error('   ', e));

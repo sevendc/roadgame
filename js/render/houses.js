@@ -447,6 +447,59 @@ export function createIndustrialHouse(width, height, seed, length = width) {
 
 // --- dispatchers ----------------------------------------------------------------
 
+// Fuel & Charge station (fuel.md F2, player-placed): an apron slab, a canopy
+// on four columns over two pump islands, a small shop box behind, and a tall
+// price sign. Pure part spec — js/render/stations.js places it at the lot
+// position/rotation; the footprint (~19 × 14 m) drives build validation.
+export function createGasStation(seed) {
+  const rng = mulberry32((seed ^ 0x51ab3f21) >>> 0);
+  const parts = [];
+  const W = 19, L = 14; // lot extents (x = along the street, z = depth)
+  const WALL = pick([0xf4f0e6, 0xe8e2d4, 0xdfe4e6], rng);
+  const TRIM = 0xf1ece2;
+  const ACCENT = pick([0xd64541, 0x2e7d4f, 0x3563a8], rng); // brand color
+
+  // apron slab (concrete forecourt)
+  parts.push(P('box', 'concrete', [0, 0.06, 0], [W, 0.12, L], { color: 0x8f8a80 }));
+
+  // shop box at the back (z = −L/2 + 3.5), flat roof + band + door/windows
+  const sw = 10, sl = 5.4, sh = 3.4;
+  parts.push(P('box', 'wall', [0, sh / 2, -L / 2 + sl / 2 + 0.6], [sw, sh, sl], { color: WALL }));
+  parts.push(P('box', 'trim', [0, sh + 0.16, -L / 2 + sl / 2 + 0.6], [sw + 0.4, 0.32, sl + 0.4], { color: TRIM }));
+  parts.push(P('box', 'roof', [0, sh + 0.35, -L / 2 + sl / 2 + 0.6], [sw + 0.8, 0.22, sl + 0.8], { color: ACCENT }));
+  parts.push(P('box', 'glass', [-2.6, 1.5, -L / 2 + sl + 0.62], [2.2, 1.6, 0.08]));
+  parts.push(P('box', 'glass', [2.6, 1.5, -L / 2 + sl + 0.62], [2.2, 1.6, 0.08]));
+  parts.push(P('box', 'door', [0, 1.05, -L / 2 + sl + 0.62], [1.4, 2.1, 0.08]));
+
+  // canopy: 4 columns + a wide flat roof over the pump islands (z = +2)
+  const cy = 4.6, cw = 12, cl = 8;
+  for (const sx of [-cw / 2 + 0.6, cw / 2 - 0.6]) {
+    for (const sz of [-cl / 2 + 0.6, cl / 2 - 0.6]) {
+      parts.push(P('cyl', 'metal', [sx, cy / 2, 2 + sz], [0.5, cy, 0.5], { color: 0xc3cad0 }));
+    }
+  }
+  parts.push(P('box', 'roof', [0, cy + 0.35, 2], [cw + 1.6, 0.7, cl + 1.6], { color: ACCENT }));
+  parts.push(P('box', 'trim', [0, cy + 0.85, 2], [cw + 1.7, 0.28, cl + 1.7], { color: TRIM }));
+  // canopy light strip under the roof
+  parts.push(P('box', 'lit', [0, cy, 2], [cw - 2, 0.14, cl - 2]));
+
+  // two pump islands with pumps (red-ish bodies, dark screens)
+  for (const sx of [-3, 3]) {
+    parts.push(P('box', 'concrete', [sx, 0.2, 2], [1.6, 0.4, 4.6], { color: 0x8f8a80 }));
+    parts.push(P('box', 'wall', [sx, 0.95, 2], [0.9, 1.3, 1.1], { color: 0xd64541 }));
+    parts.push(P('box', 'glass', [sx, 1.35, 2.58], [0.6, 0.4, 0.06]));
+    parts.push(P('box', 'metal', [sx, 0.55, 3.4], [0.2, 1.1, 0.2], { color: 0x2a2f36 })); // hose stand
+  }
+
+  // tall price sign near the street edge
+  const signX = W / 2 - 1.6;
+  parts.push(P('box', 'metal', [signX, 3, L / 2 - 1.4], [0.5, 6, 0.5], { color: 0x8f9aa8 }));
+  parts.push(P('box', 'wall', [signX, 6.6, L / 2 - 1.4], [3.2, 2.2, 0.4], { color: WALL }));
+  parts.push(P('box', 'lit', [signX, 6.6, L / 2 - 1.14], [2.6, 1.2, 0.1]));
+
+  return { parts, footprint: { w: W, l: L } };
+}
+
 // Convenience: pick a housing style from the seed (or an explicit style) and
 // size it from a width + height. Length is derived so callers only need two
 // dimensions.

@@ -1,0 +1,256 @@
+# Fuel & Towing — feature plan
+
+> Cars carry fuel. Gas goes up, EVs charge at the same dual "Fuel & Charge" station.
+> A car that runs dry strands on the roadside until a tow truck moves it — to a
+> station if one exists, otherwise off the map via the highway. Stations cost
+> budget and earn refuel fees; a Service Depot (unlocked by the first station)
+> earns a flat fee per tow. The player stops being only a traffic engineer —
+> they also run the roadside service business.
+
+Status: **planned — F1 not started** · Created 2026-12-27. Decisions below were
+confirmed with the project owner; revisit only if play-testing disagrees.
+Repo survey that grounded the integration notes: plan.md §M-records +
+`js/core` sources (traffic.js / demand.js / economy.js / roadgraph.js /
+savegame.js / buildtools.js).
+
+## 1. Decisions (locked)
+
+| Question | Decision |
+|---|---|
+| One or two station buildings? | **One dual building** — "Fuel & Charge" station serves gas cars AND EVs |
+| What happens when a car runs dry? | It **stops in place, then pulls over to the roadside shoulder like a parked car** (never blocks the lane) and shows a broken-car bubble until towed |
+| How do drivers refuel? | **Low-fuel reroute**: below the threshold a driving car re-routes to the nearest reachable station; if none exists it keeps driving until dry → stranded |
+| Tow income | **Depot tows earn a flat fee per completed tow**; highway-spawned fallback tows earn the player nothing (municipal service) |
+| Station income | Refuel/charge fees belong to the player who built the station, regardless of who towed the car there |
+| Building availability | Fuel & Charge station placeable from the start; **Service Depot unlocks after the first station is placed** |
+
+## 2. The loop
+
+```
+car drives ──► fuel drains (distance-based) ──► fuel < 25%?
+                                                  │
+                              station exists &    ▼ yes
+                              reachable ──► reroute to nearest station
+                                  │              park at a pump slot, pay fee,
+                                  │ no           refuel (8–16 s), resume trip
+                                  ▼
+                          keep driving ──► fuel = 0 ──► pull over, broken bubble
+                                                             │
+                                        depot truck OR highway fallback tow
+                                              │                    │
+                                        tow to station       tow to nearest portal
+                                        → refuel → resume    → both despawn
+                                        → depot flat fee     → no fee
+```
+
+Player economics: build cost is the sink; refuel fees + tow fees are the income.
+Stranding is also an implicit cost — the car's trip never completes, so its fare
+is lost, and the tow traffic adds wear to the network.
+
+## 3. Fuel model
+
+- Every driving car carries `car.fuel` ∈ [0, 1], drained where `s` advances in
+  `traffic.js`: `fuel -= ds / range` (parked/stranded cars don't drain).
+- `range` (meters of driving on a full tank) is a new field on `VEHICLE_TYPES`
+  (starting values, tune in F5):
+
+  | type | range | notes |
+  |---|---|---|
+  | cityCar | 2400 | |
+  | wagon | 2400 | |
+  | ev | 1900 | drains ~15% slower (efficiency), charges ~2× slower at the station |
+  | van | 2800 | |
+  | boxTruck | 3200 | refuel fee higher |
+  | heavyTruck | 3200 | highest fee, biggest disruption when stranded |
+
+  Map trips are ~0.3–1.4 km, so a full tank ≈ 1–2 trips: refuel stops are a
+  regular, visible part of traffic, not a rare event.
+- **Low-fuel check** (every ~1 s in the service tick over driving cars):
+  `fuel < 0.25` and no `car.fuelStop` → pick the nearest station by route cost
+  whose anchor is reachable; insert the stop (§5). Unreachable/none → keep
+  driving; re-check periodically in case the player builds/connects a station
+  before the tank runs dry.
+- Fuel empties mid-drive → **stranded** (§4). Low-fuel rerouting reuses the
+  manual route-splice precedent of `repairFleet` (traffic.js L773–798): replace
+  the remaining route with `findRoute(car edge → station anchor)`, remember the
+  original `destNode`, restore the onward route after refueling.
+
+## 4. Stranded cars
+
+- Mode `'stranded'`: the car walks the last meters to the **shoulder of its
+  current edge** using the `parkCar` offset geometry (`laneOffset + 1.6`,
+  outside the stop-line bound `stopOff`), and stays there indefinitely — no
+  `parkUntil`. If no shoulder space is free it keeps creeping in lane until one
+  frees up (rare; acceptable).
+- Bubble kind `'broken'` (new canvas icon, wrench/gas-can) while stranded;
+  `'fuel'` (pump icon) while rerouting on low fuel. Same `car.bubble =
+  { kind, until }` mechanism as frustration bubbles.
+- The car is skipped by `parkedPhase` trip re-rolling while stranded or
+  refueling (`car.fuelStop` / mode checks in `demand.js`).
+- Stranded cars are removed only by a tow (§6): to a station (refuel → resume
+  original trip) or, when no station exists at all, to the nearest portal
+  (trip ends, no fare, car + truck despawn).
+
+## 5. Fuel & Charge station (player building)
+
+- **Placement tool** — a new buildtools mode (tool `fuelStation` in the HUD
+  toolbar; add to the `cam.setBuildMode` predicate alongside road tools).
+  Click → validate → `charge(econ, COST)` → register + render. Validation
+  follows `validateAll`'s pattern: buildable land (`isWater`, slope, outside
+  the highway corridor), not on a road, not overlapping building obstacles
+  (`buildings.spots` rect test), **within ~14 m of a road centerline** (the
+  station must have street frontage), flat-ish ground (or inside a flat zone).
+- **Routability without new lane graph** — on placement, the station
+  registers itself like a district: split the adjacent segment at the driveway
+  point and register an anchor group `Fuel & Charge <n>` via the existing
+  `ensureAnchors` mechanism (`net.anchors`). Cars route to that node and refuel
+  at the adjacent shoulder — no driveway lane graph, no off-road driving.
+  *Verify* that the mid-street split node behaves as a pass-through
+  continuation in junction control (no crossing arms → no stop line).
+- **Refueling**: the station owns N = 3 shoulder slot poses near its anchor
+  (position + heading, deterministic from station seed). An arriving car takes
+  a free slot (parks like `parkCar`, `fuelStop = stationId`, no
+  `parkUntil` — the service tick owns the timer); a queued car waits on the
+  shoulder behind and retries every few s (the `pullOut → 'busy'` precedent).
+  After the slot time (gas ~8 s, EV ~16 s) the car pays the fee, fuel = 1,
+  releases the slot, and re-routes to its original destination via
+  `pullOut` + fresh `findRoute`.
+- **Fees** (starting values, tune in F5): car/wagon $10, van $14, boxTruck $18,
+  heavyTruck $24, EV $6. Counted into new `econ` counters (`fuelEarned`,
+  `towEarned`) + `econ.events` entries so the income graph can split sources later.
+- Rendered as a new pure-JS factory in `houses.js` (`createGasStation(seed)`:
+  canopy, pump islands, shop box, price sign) — per the header contract there,
+  the renderer needs no changes. A small label sprite ("⛽ Fuel & Charge",
+  `makeDistrictLabel` tech) marks it on the map. A short cosmetic driveway
+  patch connects the lot to the road; the pump slots are drawn on the lot side
+  of the shoulder.
+
+## 6. Towing & the Service Depot
+
+- **Tow truck vehicle** — new `VEHICLE_TYPES.towTruck` (truck chassis +
+  flatbed; no fare, ignores fuel) + a `cars.js` factory (flatbed, light bar,
+  amber beacons). It drives the normal lane graph with A* routes like any car.
+- **Service cars live in the main fleet** with `car.service =
+  { role: 'tow', state, targetCarId, cargo }`; arrival dispatch in
+  `trafficStep` Phase A splits three ways:
+  `car.service → hooks.onServiceArrive` / `car.fuelStop → hooks.onFuelArrive` /
+  else the existing `hooks.onArrive` (fare + park). This keeps service logic
+  out of the IDM/junction code entirely.
+- **Hitching** = the stranded car object despawns and its snapshot rides in
+  `truck.service.cargo`; `vehicles.js` renders it as extra instances at the
+  truck's pose + flatbed offset (per the survey: just additional slot writes).
+  **Dropping** at a station = re-spawn the car at the station anchor shoulder
+  with `fuel = 0` → normal refuel flow → original trip resumes. Dropping at a
+  portal = despawn cargo (leave-town flow, no fare). The truck despawns at the
+  drop and the depot respawns a fresh idle truck.
+- **Service Depot (player building, unlocked)** — same placement tool family,
+  cost ~$2000, spawns 1 tow truck that idles at the depot's shoulder spot.
+  `serviceTick` dispatches nearest-first to stranded cars; one contract at a
+  time, queue otherwise. Completed depot tow pays the flat fee ($25 start).
+- **Highway fallback** (no depot on the map): when a car strands, the highway
+  "municipal tow" spawns at the nearest portal anchor, does the same
+  hitch/drop flow (to the nearest station, or to the nearest portal if none),
+  and earns nothing. This keeps the sim from accumulating broken cars before
+  the player builds the service economy — and it's the visible pressure that
+  sells the Depot ("your tows are leaving money on the table").
+
+## 7. New module `js/core/service.js` (pure JS, Node-testable)
+
+```
+createService(rng) → { stations: [], trucks, contracts, ... }
+placeStation(state, kind, x, z, cost)      // kind: 'fuel' | 'depot'
+removeStation(state, id)                   // bulldoze + 30% refund, re-route queue
+nearestStation(state, graph, fromEdge, fuelType)
+serviceTick(state, fleet, graph, net, econ, dt, hooks)   // every ~1 s:
+    - low-fuel scan + reroute insertion
+    - refuel slot timers, fees, resume routing
+    - stranded escalation → tow dispatch (depot truck or highway fallback)
+    - depot truck spawn/idle management
+```
+
+- `traffic.js` only gains: the fuel drain at `s` advancement, the strand
+  transition (shoulder + bubble), and the three-way arrival hook split. It does
+  **not** import service.js — main.js passes the hooks.
+- `demand.js`: `parkedPhase` skips cars with `fuelStop` / mode `'stranded'`.
+- `economy.js`: new counters + a generic `earn(econ, amt, kind)` alongside
+  `charge/refund` (refuel and tow income must not be confused with trip fares).
+
+## 8. Integration risks to verify early
+
+1. **Mid-street anchor split nodes** (station driveways) must stay
+   pass-through — no phantom stop lines mid-block (junction control reads
+   arms at nodes; a 2-way continuation node has none, but verify).
+2. **Shoulder congestion**: pump slots and the stranded-shoulder pool share
+   road edges with resident parking — slot poses must respect `stopOff` and
+   not collide with `parkSpot` residents (offset from the anchor instead).
+3. **Network edits**: growth streets / demolitions under a station driveway →
+   re-run the station anchor registration after `repairFleet` (same path as
+   `ensureAnchors` on rebuild); stranded/refueling cars on a vanished edge
+   follow the existing parkCar drop rules.
+4. **Balance**: stations sit near busy roads, so refuel queues could add
+   junction load on main streets; fees/costs need the F5 tuning pass against
+   the growth economy (free auto-streets + growing demand).
+5. **Unreachable stranding** (cut-off district, no connected station): the car
+   waits and the tow can't reach it → single toast, then silence; retry when
+   the network heals (no despawn timer — no fail state in this game).
+
+## 9. Readability (the sim explains itself)
+
+- Selected-car panel (see [inspector.md](inspector.md) I4) shows the fuel bar
+  and the refueling/stranded/tow states for one car; the truck panel shows
+  "Towing RG 4821 → Fuel & Charge 2".
+
+- Bubbles: `'fuel'` (low-fuel reroute, pump icon), `'broken'` (stranded,
+  broken-car icon) — same pool/caps as existing kinds.
+- Station + depot label sprites; depot shows a tiny "tows served" count in its
+  label canvas (same technique as the growth bar).
+- Toasts: first station placed ("Drivers can refuel — Service Depot
+  unlocked"), Depot unlocked, "A car ran out of fuel with no station in reach".
+- HUD (F5): service income split (fuel vs tow), stranded count.
+
+## 10. Milestones
+
+### F1 — Fuel in the tank (core, mostly invisible)
+- [ ] `fuel` + `range` on cars/`VEHICLE_TYPES`; drain at `s` advancement
+- [ ] Strand transition: shoulder pull-over (mode `'stranded'`) + `'broken'` bubble
+- [ ] Node test: deterministic drain → strand, stranded car never blocks its
+      lane, parked cars don't drain
+
+### F2 — Fuel & Charge station
+- [ ] Station factory (`houses.js`) + label sprite; placement tool +
+      validation + `charge()` + obstacle registration
+- [ ] Anchor registration on the adjacent road; low-fuel reroute; pump slots,
+      fees, resume-trip flow; `parkedPhase` skip
+- [ ] Node + browser tests: reroute under threshold, refuel pays, trip resumes
+      to original destination
+
+### F3 — Towing
+- [ ] `towTruck` vehicle type + `cars.js` factory + hitched-car rendering
+- [ ] Arrival hook split (`onServiceArrive` / `onFuelArrive` / `onArrive`)
+- [ ] Hitch/despawn-cargo/drop flow; station drop (refuel → resume) and
+      portal drop (despawn, no fare); highway fallback tow (no depot)
+- [ ] Node test: full strand → tow → refuel → resume chain, deterministic
+
+### F4 — Service Depot
+- [ ] Depot building + unlock-after-first-station rule (toast)
+- [ ] Truck spawn/idle at depot, nearest-first dispatch, flat tow fee,
+      truck respawn on drop
+- [ ] Node test: queue behavior, depot vs fallback tow selection
+
+### F5 — Persistence, readability, balance
+- [ ] Savegame v3: stations/depots + service state captured (in-flight tow
+      contracts may drop and re-dispatch on load; car `fuel` auto-saves);
+      bump `SAVE_VERSION`
+- [ ] Growth/`repairFleet` survival for station anchors; share-link round-trip
+- [ ] HUD service stats; bubble/toast polish; label counts
+- [ ] Balance pass: ranges, threshold, fees, costs vs the growth economy;
+      20-sim-minute stress run (towing + refuel churn at 600 cars)
+
+## 11. Explicitly out of scope (v1 of this feature)
+
+- Fuel gauge UI / car inspector panels, fuel price fluctuation, station
+  placement suggestions
+- Multiple trucks per depot, truck upgrades, player-set tow fees
+- Separate EV-only charging buildings, gas canisters/jerrycans, delivery
+  tankers restocking stations (stations have infinite supply)
+- Pedestrians at stations, shop purchases at the station minimart

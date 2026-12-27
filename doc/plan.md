@@ -10,6 +10,12 @@ Status: **M1 + M1.5 + M1.6 + M2/G1–G2 (growth engine, one-block map) done** ·
 > randomly-placed map) are done; G3 (budding new districts) is next.
 > Design + milestones in [growth.md](growth.md).
 > Cross-game research on road systems: [research-road-systems.md](research-road-systems.md).
+> Next feature plan (after G3): **Fuel & Towing** — gas stations, EV charging,
+> per-car fuel, tow trucks: [fuel.md](fuel.md).
+> Companion UI plan: **Car Inspector** — select a car, route overlay, plate,
+> follow cam: [inspector.md](inspector.md).
+> Feature plan: **Raised Roads & Bridges** — stepped deck levels, flyover
+> crossings, ramps + pillars: [bridges.md](bridges.md).
 
 ## Implementation status
 
@@ -804,6 +810,10 @@ traffic state → citymesh/vehicles (interpolated every frame)
 - [ ] Demand generation + in-game clock + rush hour curve
 - [ ] Intersections: priority rules → adaptive lights
 - [ ] Economy payouts, HUD stats
+
+### Fuel & Service (planned — see [fuel.md](fuel.md))
+- [ ] Per-car fuel, Fuel & Charge stations, low-fuel reroute, towing + Service Depot
+      (F1–F5 in fuel.md; starts after G3)
 
 ### M3 — Game
 - [ ] Objectives, stars, map select

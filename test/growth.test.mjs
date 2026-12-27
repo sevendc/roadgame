@@ -9,6 +9,7 @@ import { createDistricts, cellRect } from '../js/core/districts.js';
 import { createEconomy } from '../js/core/economy.js';
 import { createFleet } from '../js/core/traffic.js';
 import { createGrowth, growthTick, MAX_CELLS } from '../js/core/growth.js';
+import { createDemand, refreshDemand } from '../js/core/demand.js';
 import { mulberry32 } from '../js/core/math2d.js';
 
 let failures = 0;
@@ -17,7 +18,9 @@ function check(name, cond) {
   else { console.error(`FAIL  ${name}`); failures++; }
 }
 
-// deterministic map with EXPLICIT cells (no random placement)
+// deterministic map with EXPLICIT cells (no random placement).
+// demand: a housing-pressure template — the default fuel for G3 budding
+// tests (housing scores +4: 0.4·60 − 2·10; commercial/industrial negative).
 function makeMap() {
   return {
     extraAnchors: [],
@@ -25,7 +28,9 @@ function makeMap() {
       { name: 'A', type: 'housing', color: 0xe8c46a, cells: [[0, 0]] },
       { name: 'B', type: 'commercial', color: 0x5fb0a5, cells: [[5, 0]] },
     ],
-    demand: [],
+    demand: [
+      { fromType: 'commercial', toType: 'housing', rate: 0.4, types: { cityCar: 1 } },
+    ],
     lines: [],
   };
 }
@@ -33,13 +38,14 @@ function makeMap() {
 function bootFrom(map, rngSeed) {
   const reg = createDistricts(map, mulberry32(rngSeed)); // explicit cells → rng unused for placement
   const net = createNetwork();
-  buildFromLines(net, reg.lines);
-  ensureAnchors(net, reg.anchorHolders());
+  buildFromLines(net, [...reg.lines, ...(map.lines ?? [])]);
+  ensureAnchors(net, [...reg.anchorHolders(), ...(map.extraAnchors ?? [])]);
   const graph = buildGraph(net);
   const econ = createEconomy(0);
   const fleet = createFleet();
+  const dem = createDemand(map, reg);
   const growth = createGrowth(reg, mulberry32(rngSeed));
-  return { reg, net, graph, econ, fleet, growth };
+  return { reg, net, graph, econ, fleet, dem, growth };
 }
 
 function boot(rngSeed) {
@@ -47,12 +53,34 @@ function boot(rngSeed) {
 }
 
 // dt > GROWTH_TICK so every tick() call fires exactly one growth tick;
-// after a growth the graph is rebuilt (main.js's onGrow does the same)
+// after a growth the graph is rebuilt (main.js's onGrow/onBud do the same)
 const tick = (s) => {
-  const grown = growthTick(s.growth, null, s.net, s.graph, s.fleet, s.econ, 2.1, {});
+  const grown = growthTick(s.growth, s.dem, s.net, s.graph, s.fleet, s.econ, 2.1, {});
   if (grown.length) s.graph = buildGraph(s.net);
   return grown;
 };
+
+// wall a district in: a street through the interior of every 4-neighbour
+// cell (blocks annexation via the no-roads rule; same recipe as §4)
+function wallIn(s, d) {
+  for (const key of [...d.cells]) {
+    const [i, j] = key.split(',').map(Number);
+    for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const x = 40 * (i + dx) + 40, z = 40 * (j + dz) + 20;
+      addSegment(s.net, { pts: [{ x, z: z - 30 }, { x, z: z + 30 }], type: 'street', costPaid: 0 });
+    }
+  }
+  s.graph = buildGraph(s.net);
+}
+
+// every existing district keeps a 1-cell chebyshev buffer around a cell
+function buffered(s, key) {
+  const [i, j] = key.split(',').map(Number);
+  return s.reg.list.every((d) => [...d.cells].every((k) => {
+    const [oi, oj] = k.split(',').map(Number);
+    return Math.max(Math.abs(i - oi), Math.abs(j - oj)) >= 2 || k === key;
+  }));
+}
 
 // --- 1. one growth event ------------------------------------------------------
 {
@@ -117,7 +145,7 @@ const tick = (s) => {
   check('annexed cell avoided the walls', ci !== 1 && ci !== -1);
 }
 
-// --- 5. caps and landlocked districts ----------------------------------------
+// --- 5. caps: a capped district BUDS a new one (G3); unpressured pins ---------
 {
   const s = boot(8);
   let ticks = 0;
@@ -126,16 +154,40 @@ const tick = (s) => {
     tick(s);
     ticks++;
   }
-  const d = s.reg.byName.get('A');
-  check('district grows to the cap', d.cells.size === MAX_CELLS && ticks < 60);
+  const A = s.reg.byName.get('A');
+  check('district grows to the cap', A.cells.size === MAX_CELLS && ticks < 60);
+  const segsBefore = s.net.segments.size;
   s.econ.arrivals.set('A', 200); // ≥ the level-12 need (111)
-  tick(s);
-  check('capped district stops growing (meter pins)',
-    d.cells.size === MAX_CELLS && d.growth.meter === d.growth.need);
+  const grown = tick(s);
+  const bud = grown.find((d) => d !== A);
+  check('capped district buds a NEW district instead of growing',
+    !!bud && bud !== A && bud.cells.size === 1);
+  check('bud is of the pressured type (housing)', bud?.type === 'housing');
+  check('bud name is unique and registered', !!bud?.name && s.reg.byName.get(bud.name) === bud
+    && bud.name !== 'A' && bud.name !== 'B');
+  check('parent meter discharged by the bud', A.growth.meter === 0 && A.cells.size === MAX_CELLS);
+  check('bud street ring was built (locked)', s.net.segments.size > segsBefore
+    && [...s.net.segments.values()].every((sg) => sg.locked));
+  check('bud anchors registered (2)', s.net.anchors.get(bud.name)?.length === 2);
+  check('bud keeps a 1-cell buffer from every district', buffered(s, [...bud.cells][0]));
+  // budType is GLOBAL: the first bud made housing count 2, but 0.4·60 − 2·10
+  // is still +4 — the pressured type buds once more before the pressure dies
+  s.econ.arrivals.set('A', 200);
+  const grown2 = tick(s);
+  const bud2 = grown2.find((d) => d !== A);
+  check('still-pressured type buds again', !!bud2 && bud2.type === 'housing');
+  // now housing scores 0.4·60 − 3·10 = −6 and nothing is positive → pin
+  s.econ.arrivals.set('A', 200);
+  const grown3 = tick(s);
+  check('budding stops when no type is pressured (meter pins)',
+    grown3.length === 0 && s.reg.list.length === 4 && A.growth.meter === A.growth.need);
 
-  // landlocked: B walled in on all four sides (vertical walls through every
-  // neighbour cell's interior)
-  const s2 = boot(9);
+  // landlocked with NO demand pressure at all: nothing buds, meter pins.
+  // (With pressure, a landlocked district discharges it by budding — the
+  // pressured case is the next block.)
+  const map2 = makeMap();
+  map2.demand = [];
+  const s2 = bootFrom(map2, 9);
   const [i, j] = [...s2.reg.byName.get('B').cells][0].split(',').map(Number);
   for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
     const x = 40 * (i + dx) + 40, z = 40 * (j + dz) + 20;
@@ -144,8 +196,21 @@ const tick = (s) => {
   s2.econ.arrivals.set('B', 500);
   tick(s2);
   const B = s2.reg.byName.get('B');
-  check('landlocked district keeps its meter capped, no growth',
-    B.cells.size === 1 && B.growth.meter === B.growth.need);
+  check('landlocked, unpressured district keeps its meter capped, no growth',
+    B.cells.size === 1 && B.growth.meter === B.growth.need && s2.reg.list.length === 2);
+
+  // landlocked but PRESSURED: the same walls, plus commercial demand — the
+  // pressure buds a commercial district OUTSIDE the walls
+  const map3 = makeMap();
+  map3.demand = [{ fromType: 'housing', toType: 'commercial', rate: 0.5, types: { cityCar: 1 } }];
+  const s3 = bootFrom(map3, 10);
+  wallIn(s3, s3.reg.byName.get('B'));
+  s3.econ.arrivals.set('B', 500);
+  const grownB = tick(s3);
+  const bud3 = grownB.find((d) => d !== s3.reg.byName.get('B'));
+  check('landlocked but pressured district buds', !!bud3 && bud3.type === 'commercial'
+    && bud3.cells.size === 1);
+  check('bud site sits outside the walls (buffer rule holds)', bud3 && buffered(s3, [...bud3.cells][0]));
 }
 
 // --- 6. deterministic growth sequence ----------------------------------------
@@ -268,6 +333,108 @@ const tick = (s) => {
       const mx = Math.max(...sg.pts.map((p) => p.z));
       return mn < 50 && mx > 70;
     }));
+}
+
+// --- 8. type scoring: the strongest demand pressure decides the bud type -----
+{
+  const mk = (commercialRate, industrialRate) => ({
+    extraAnchors: [],
+    districtSeeds: [
+      { name: 'A', type: 'housing', color: 1, cells: [[0, 0]] },
+      { name: 'B', type: 'industrial', color: 2, cells: [[5, 0]] },
+    ],
+    demand: [
+      // commercial: rate·60 − 0 (no commercial district yet)
+      { fromType: 'housing', toType: 'commercial', rate: commercialRate, types: { cityCar: 1 } },
+      // industrial: rate·60 − 10 (B exists)
+      { fromType: 'housing', toType: 'industrial', rate: industrialRate, types: { cityCar: 1 } },
+    ],
+    lines: [],
+  });
+  const run = (cRate, iRate, rngSeed) => {
+    const s = bootFrom(mk(cRate, iRate), rngSeed);
+    wallIn(s, s.reg.byName.get('A'));
+    s.econ.arrivals.set('A', 500);
+    const grown = tick(s);
+    return grown.find((d) => d !== s.reg.byName.get('A'))?.type ?? null;
+  };
+  check('commercial (unbuilt type, +30) beats industrial (+20)', run(0.5, 0.5, 41) === 'commercial');
+  check('industrial (+32) overtakes when its pressure rises', run(0.5, 0.7, 42) === 'industrial');
+  check('a type with no positive score never buds', (() => {
+    const s = bootFrom(mk(0, 0), 43); // all pressures ≤ 0
+    wallIn(s, s.reg.byName.get('A'));
+    s.econ.arrivals.set('A', 500);
+    const grown = tick(s);
+    return grown.length === 0
+      && s.reg.byName.get('A').growth.meter === s.reg.byName.get('A').growth.need;
+  })());
+}
+
+// --- 9. portal demand auto-targets the bud (G3 checklist) ----------------------
+{
+  const map = {
+    extraAnchors: [
+      { name: 'Highway North', anchors: [{ x: 300, z: -40 }] },
+      { name: 'Highway South', anchors: [{ x: 300, z: 40 }] },
+    ],
+    districtSeeds: [
+      { name: 'A', type: 'housing', color: 1, cells: [[0, 0]] },
+      { name: 'B', type: 'industrial', color: 2, cells: [[5, 0]] },
+    ],
+    demand: [
+      { from: 'Highway North', toType: 'commercial', rate: 0.1, types: { cityCar: 1 } },
+      { from: 'Highway South', toType: 'commercial', rate: 0.1, types: { cityCar: 1 } },
+    ],
+    lines: [{ a: { x: 300, z: -40 }, b: { x: 300, z: 40 }, type: 'highway', locked: true }],
+  };
+  const s = bootFrom(map, 44);
+  wallIn(s, s.reg.byName.get('A')); // portal pressure (12 − 0) buds commercial
+  s.econ.arrivals.set('A', 500);
+  const grown = tick(s);
+  const bud = grown.find((d) => d !== s.reg.byName.get('A'));
+  check('portal pressure buds the targeted type (commercial)', bud?.type === 'commercial');
+  check('no route serves the bud before refresh', bud && !s.dem.routes.some((r) => r.to === bud.name));
+  refreshDemand(s.dem, s.reg);
+  check('refreshed portal templates target the bud',
+    bud && s.dem.routes.some((r) => r.to === bud.name && r.from === 'Highway North')
+      && s.dem.routes.some((r) => r.to === bud.name && r.from === 'Highway South'));
+  check('new routes start ready to spawn (t = 0)',
+    bud && s.dem.routes.filter((r) => r.to === bud.name).every((r) => r.t === 0));
+  check('refresh kept the district names in sync', s.dem.districtNames.includes(bud.name));
+}
+
+// --- 10. the per-map district cap blocks budding -------------------------------
+{
+  const s = boot(45);
+  s.growth.maxDistricts = 2; // A + B already at the cap
+  let ticks = 0;
+  while (s.reg.byName.get('A').cells.size < MAX_CELLS && ticks++ < 60) {
+    s.econ.arrivals.set('A', 30);
+    tick(s);
+  }
+  s.econ.arrivals.set('A', 200);
+  const grown = tick(s);
+  const A = s.reg.byName.get('A');
+  check('district cap blocks budding (meter pins)',
+    grown.length === 0 && s.reg.list.length === 2 && A.growth.meter === A.growth.need);
+}
+
+// --- 11. budding is deterministic per rng --------------------------------------
+{
+  const run = (rngSeed) => {
+    const s = boot(rngSeed);
+    let ticks = 0;
+    while (s.reg.byName.get('A').cells.size < MAX_CELLS && ticks++ < 60) {
+      s.econ.arrivals.set('A', 30);
+      tick(s);
+    }
+    s.econ.arrivals.set('A', 200);
+    return tick(s).filter((d) => d.name !== 'A')
+      .map((d) => `${d.name}@${[...d.cells][0]}`);
+  };
+  const a = run(31), b = run(31);
+  check('same seed ⇒ same bud (name + cell)', a.length === 1 && JSON.stringify(a) === JSON.stringify(b));
+  check('different seed also buds exactly one district', run(32).length === 1);
 }
 
 console.log(failures ? `\n${failures} failure(s)` : '\nAll growth tests passed.');

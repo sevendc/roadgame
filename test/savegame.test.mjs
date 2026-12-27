@@ -34,15 +34,15 @@ const mini = {
 
 // build a world from scratch; withConnect adds a portal connector and runs
 // the sim for a while so cars exist (some mid-crossing)
-function buildWorld(withConnect, seed = 7) {
-  const reg = createDistricts(mini, mulberry32(seed));
+function buildWorld(withConnect, seed = 7, map = mini) {
+  const reg = createDistricts(map, mulberry32(seed));
   const net = createNetwork();
-  buildFromLines(net, [...reg.lines, ...mini.lines]);
-  ensureAnchors(net, [...reg.anchorHolders(), ...mini.extraAnchors]);
+  buildFromLines(net, [...reg.lines, ...map.lines]);
+  ensureAnchors(net, [...reg.anchorHolders(), ...map.extraAnchors]);
   let graph = buildGraph(net);
   const econ = createEconomy(8000);
   const fleet = createFleet();
-  const dem = createDemand(mini, reg);
+  const dem = createDemand(map, reg);
   seedResidents(dem, net, graph, fleet, 6);
   if (withConnect) {
     // player connects the rings + the portal so visitors drive
@@ -51,6 +51,18 @@ function buildWorld(withConnect, seed = 7) {
     graph = buildGraph(net);
   }
   return { reg, net, graph, econ, fleet, dem };
+}
+
+// wall a district in: a street through the interior of every 4-neighbour cell
+function wallIn(w, d) {
+  for (const key of [...d.cells]) {
+    const [i, j] = key.split(',').map(Number);
+    for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const x = 40 * (i + dx) + 40, z = 40 * (j + dz) + 20;
+      addSegment(w.net, { pts: [{ x, z: z - 30 }, { x, z: z + 30 }], type: 'street', costPaid: 0 });
+    }
+  }
+  w.graph = buildGraph(w.net);
 }
 
 const step = (w, n) => {
@@ -130,6 +142,37 @@ const step = (w, n) => {
   r.econ.arrivals.set('D1', 999);
   growthTick(growth2, r.dem, r.net, r.graph, r.fleet, r.econ, 2.1, {});
   check('restored district keeps growing', r.reg.byName.get('D1').cells.size >= 2);
+}
+
+// --- 2b. budded districts round-trip (G3): the registry recreates them -------
+{
+  const miniBud = {
+    ...mini,
+    demand: [
+      ...mini.demand,
+      // commercial pressure so a walled-in D2 buds a commercial district
+      { fromType: 'housing', toType: 'commercial', rate: 0.3, types: { cityCar: 1 } },
+    ],
+  };
+  const w = buildWorld(true, 7, miniBud);
+  const growth = createGrowth(w.reg, mulberry32(5));
+  wallIn(w, w.reg.byName.get('D2'));
+  w.econ.arrivals.set('D2', 999);
+  growthTick(growth, w.dem, w.net, w.graph, w.fleet, w.econ, 2.1, {});
+  const bud = w.reg.list.find((d) => d !== w.reg.byName.get('D1') && d !== w.reg.byName.get('D2'));
+  check('D2 budded a commercial district (test precondition)', !!bud && bud.type === 'commercial');
+
+  const save = JSON.parse(JSON.stringify(captureGame({ seed: 7, districts: w.reg, net: w.net, econ: w.econ, fleet: w.fleet, dem: w.dem })));
+  const r = buildWorld(false, 7, miniBud);
+  check('budded district recreated on restore', applyGame(save, { districts: r.reg, net: r.net, graph: r.graph, econ: r.econ, fleet: r.fleet, dem: r.dem }) === true
+    && r.reg.list.length === 3
+    && r.reg.byName.get(bud.name)?.type === 'commercial'
+    && [...r.reg.byName.get(bud.name).cells][0] === [...bud.cells][0]);
+  ensureAnchors(r.net, [...r.reg.anchorHolders(), ...mini.extraAnchors]);
+  r.graph = buildGraph(r.net);
+  check('bud streets + anchors restored identically',
+    r.net.segments.size === w.net.segments.size
+    && JSON.stringify(r.net.anchors.get(bud.name)) === JSON.stringify(w.net.anchors.get(bud.name)));
 }
 
 // --- 3. the state-link codec round-trips -------------------------------------

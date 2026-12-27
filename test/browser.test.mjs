@@ -24,6 +24,7 @@ const server = http.createServer(async (req, res) => {
   if (p === '/') p = '/index.html';
   const file = normalize(join(ROOT, p));
   if (!file.startsWith(normalize(ROOT))) { res.writeHead(403); res.end(); return; }
+  if (p === '/favicon.ico') { res.writeHead(204); res.end(); return; } // Chromium probes it; silence the console 404
   try {
     const data = await readFile(file);
     res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' });
@@ -42,7 +43,14 @@ function check(name, cond) {
   else { console.error(`FAIL  ${name}`); failed++; }
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({
+  // the headless-shell renderer dies partway through the suite on some
+  // machines (crash after ~2 min of software WebGL) — full Chromium with the
+  // new headless mode is stable here; /dev/shm disabling for containers
+  channel: 'chromium',
+  headless: true,
+  args: ['--disable-dev-shm-usage'],
+});
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.on('console', (msg) => { if (msg.type() === 'error') errors.push('console: ' + msg.text()); });
@@ -206,14 +214,20 @@ try {
     for (const k of window.__game.growth.pauseT.keys()) window.__game.growth.pauseT.set(k, 0);
     window.__game.econ.arrivals.set('Commercial', 999);
   });
-  await page.waitForTimeout(4000);
-  const growthAfter = await page.evaluate(() => ({
-    segs: window.__game.net.segments.size,
-    cells: window.__game.districts.byName.get('Commercial').cells.size,
-    cellsTotal: window.__game.districts.list.reduce((s, d) => s + d.cells.size, 0),
-  }));
+  // headless software-GL runs the 30 Hz sim well below real time — poll for
+  // the growth tick instead of waiting a fixed wall-clock span
+  let growthAfter = null;
+  for (let i = 0; i < 30; i++) {
+    await page.waitForTimeout(1000);
+    growthAfter = await page.evaluate(() => ({
+      segs: window.__game.net.segments.size,
+      cells: window.__game.districts.byName.get('Commercial').cells.size,
+      cellsTotal: window.__game.districts.list.reduce((s, d) => s + d.cells.size, 0),
+    }));
+    if (growthAfter.cells > growthBefore.cells) break;
+  }
   check('forced arrivals grew the district (cell annexed + streets built)',
-    growthAfter.cells > growthBefore.cells && growthAfter.segs > growthBefore.segs);
+    growthAfter && growthAfter.cells > growthBefore.cells && growthAfter.segs > growthBefore.segs);
   console.log(`    (growth: ${growthBefore.cellsTotal} → ${growthAfter.cellsTotal} cells, segments ${growthBefore.segs} → ${growthAfter.segs})`);
   await page.screenshot({ path: 'test/shots/5-grown.png' });
 
@@ -291,6 +305,101 @@ try {
   await page.screenshot({ path: 'test/shots/6-growth-bars.png' });
   await page.evaluate(() => window.__game.setTimeScale(1));
 
+  // 9b. G3 budding: wall Commercial in (no annexable neighbour) and fill its
+  //     meter — the pressure must BUD a brand-new district: registry grows,
+  //     onBud rebuilds the render side, demand re-resolves so the portal
+  //     templates target the bud, and its waiting visitors appear at the
+  //     portals (bubbles asking to be connected).
+  const budBefore = await page.evaluate(() => ({
+    names: window.__game.districts.list.map((d) => d.name),
+    segs: window.__game.net.segments.size,
+  }));
+  const walls = await page.evaluate(async () => {
+    const g = window.__game;
+    const { addSegment } = await import('./js/core/roadgraph.js');
+    const { cellRect, parseCell, cellKey } = await import('./js/core/districts.js');
+    const d = g.districts.byName.get('Commercial');
+    const owned = new Set(d.cells);
+    // chebyshev-1 neighborhoods of every OTHER district: those cells can't be
+    // annexed anyway (the buffer rule) and must not be walled
+    const foreign = new Set();
+    for (const o of g.districts.list) {
+      if (o === d) continue;
+      for (const k of o.cells) {
+        const { i, j } = parseCell(k);
+        for (let di = -1; di <= 1; di++) {
+          for (let dj = -1; dj <= 1; dj++) foreign.add(cellKey(i + di, j + dj));
+        }
+      }
+    }
+    const targets = new Set();
+    for (const k of owned) {
+      const { i, j } = parseCell(k);
+      for (const [ni, nj] of [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]]) {
+        const nk = cellKey(ni, nj);
+        if (!owned.has(nk) && !foreign.has(nk)) targets.add(nk);
+      }
+    }
+    // a cell whose interior already carries a road is blocked for free —
+    // don't duplicate a wall over it
+    const hits = (a, b, rect) => {
+      for (let t = 0; t <= 1.0001; t += 0.05) {
+        const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+        if (x > rect.minX && x < rect.maxX && z > rect.minZ && z < rect.maxZ) return true;
+      }
+      return false;
+    };
+    let walled = 0, preblocked = 0;
+    for (const k of targets) {
+      const { i, j } = parseCell(k);
+      const r = cellRect(i, j);
+      const rect = { minX: r.minX + 9, minZ: r.minZ + 9, maxX: r.maxX - 9, maxZ: r.maxZ - 9 };
+      let hasRoad = false;
+      for (const seg of g.net.segments.values()) {
+        for (let p = 0; p < seg.pts.length - 1 && !hasRoad; p++) {
+          hasRoad = hits(seg.pts[p], seg.pts[p + 1], rect);
+        }
+        if (hasRoad) break;
+      }
+      if (hasRoad) { preblocked++; continue; }
+      const cx = (r.minX + r.maxX) / 2, cz = (r.minZ + r.maxZ) / 2;
+      addSegment(g.net, { pts: [{ x: cx, z: cz - 6 }, { x: cx, z: cz + 6 }], type: 'street', costPaid: 0 });
+      walled++;
+    }
+    return { targets: targets.size, walled, preblocked };
+  });
+  await page.evaluate(() => {
+    const g = window.__game;
+    for (const k of g.growth.pauseT.keys()) g.growth.pauseT.set(k, 0);
+    g.econ.arrivals.set('Commercial', 999);
+  });
+  // poll for the bud (headless sim runs well below real time)
+  let bud = [];
+  for (let i = 0; i < 30; i++) {
+    await page.waitForTimeout(1000);
+    bud = await page.evaluate((before) => {
+      const g = window.__game;
+      return g.districts.list.filter((d) => !before.names.includes(d.name)).map((d) => ({
+        name: d.name, type: d.type, cells: [...d.cells],
+        anchored: (g.net.anchors.get(d.name) ?? []).length,
+        routes: g.dem.routes.filter((r) => r.to === d.name).length,
+        wait: g.dem.waiting.filter((w) => w.to === d.name).length,
+        waitVis: g.dem.waitingCars.filter((w) => w.toType === d.type).length,
+      }));
+    }, budBefore);
+    if (bud.length) break;
+  }
+  check(`walls blocked every annexable neighbour (${walls.walled} walled + ${walls.preblocked} pre-blocked / ${walls.targets})`,
+    walls.targets > 0 && walls.walled + walls.preblocked === walls.targets);
+  check('walled-in pressured district budded a NEW district', bud.length === 1);
+  check('bud is a single-cell commercial district (testmap pressure)',
+    bud[0]?.type === 'commercial' && bud[0]?.cells.length === 1);
+  check('bud anchors registered by the engine', bud[0]?.anchored === 2);
+  check('onBud re-resolved demand: portal templates target the bud', bud[0]?.routes > 0);
+  check("bud's waiting visitors queued at the portals", bud[0]?.wait > 0 && bud[0]?.waitVis > 0);
+  console.log(`    (bud: ${bud[0]?.name} @ ${bud[0]?.cells[0]}, waiting=${bud[0]?.wait}, waitingCars=${bud[0]?.waitVis})`);
+  await page.screenshot({ path: 'test/shots/8-bud.png' });
+
   // 10. autosave → reload → restore: the session persisted to localStorage
   //     comes back exactly (the reload drops ?seed= so the autosave applies)
   await page.evaluate(() => window.__game.setTimeScale(0)); // freeze; counts must match
@@ -298,6 +407,7 @@ try {
     segs: window.__game.net.segments.size,
     fleet: window.__game.fleet.cars.length,
     budget: window.__game.econ.budget,
+    list: window.__game.districts.list.length,
   }));
   await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'networkidle' });
   await page.waitForTimeout(2500);
@@ -306,9 +416,11 @@ try {
     segs: window.__game.net.segments.size,
     fleet: window.__game.fleet.cars.length,
     budget: window.__game.econ.budget,
+    list: window.__game.districts.list.length,
   }));
-  check('autosave restores the session on reload',
-    post.restored === true && post.segs === pre.segs && post.fleet === pre.fleet && post.budget === pre.budget);
+  check('autosave restores the session on reload (incl. budded districts)',
+    post.restored === true && post.segs === pre.segs && post.fleet === pre.fleet
+      && post.budget === pre.budget && post.list === pre.list);
   console.log(`    (restored: segs=${post.segs}, fleet=${post.fleet}, budget=$${post.budget})`);
   await page.screenshot({ path: 'test/shots/7-restored.png' });
 

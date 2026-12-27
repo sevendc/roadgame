@@ -5,7 +5,7 @@
 > district nearby. The city is alive — the player is still just the traffic engineer
 > who connects it.
 
-Status: **G1 + G2 done 2026-12-26, G3 next** · Created 2026-12-22. Decisions below were
+Status: **G1 + G2 + G3 done 2026-12-27, G4 next** · Created 2026-12-22. Decisions below were
 confirmed with the project owner; revisit only if play-testing disagrees.
 G1/G2 implementation decisions (lattice origin, rate semantics, map rework,
 growth mechanics) are recorded in [plan.md](plan.md) §M2/G1–G2 and in the
@@ -237,11 +237,17 @@ This refactor also unblocks the M2 rush-hour work — worth doing first, standal
       arrivals exercise the full growth cascade (graph, roads, terrain,
       zones, buildings) with zero console errors
 
-### G3 — Budding new districts
-- [ ] Spiral site search + seedDistrict (streets, anchors, residents)
-- [ ] Demand-pressure type scoring; portal demand auto-targets new districts
-- [ ] Landlocked cap behavior
-- [ ] Browser test: blocked district buds, new district's waiting bubbles appear
+### G3 — Budding new districts *(done 2026-12-27; implementation record in plan.md §M2/G3)*
+- [x] Spiral site search + seedDistrict (streets, anchors, residents)
+- [x] Demand-pressure type scoring; portal demand auto-targets new districts
+      (`refreshDemand` re-expands the templates; new routes start at t = 0)
+- [x] Landlocked cap behavior (no site + no positive type score ⇒ meter pins;
+      `MAX_DISTRICTS = 12` per map)
+- [x] Browser test: blocked district buds, new district's waiting bubbles appear
+      (+ the bud round-trips through the autosave — savegame v3)
+- Deferred to G4: the pulsing zone ring — the toast ("… budded — connect it to
+  start earning trips"), the growth bar and the waiting portal bubbles carry
+  the signal for now.
 
 ### G4 — Feedback & balance pass
 - [x] Growth meter UI *(done early 2026-12-26)*: a subtle progress bar in a

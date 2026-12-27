@@ -16,14 +16,16 @@
 
 import { restoreSegments } from './roadgraph.js';
 import { getConn } from './traffic.js';
-import { rectFromCells, deriveAnchors } from './districts.js';
+import { makeDistrict, TYPE_COLORS, rectFromCells, deriveAnchors } from './districts.js';
 import { VEHICLE_TYPES } from '../data/vehicles.js';
 
 export const SAVE_KEY = 'roadgame.save.v1';
 // v2: pre-fix saves could contain broken growth streets (the border-gap bug
 // built roads through other districts and duplicates) — restoring them
 // faithfully reproduced the damage, so the version bump discards old saves.
-const SAVE_VERSION = 2;
+// v3: budded districts (G3) are saved with their type/color so applyGame can
+// recreate districts that didn't exist at map-load — older saves discarded.
+const SAVE_VERSION = 3;
 
 // car fields that are derived references, rebuilt on restore:
 // veh from the type key, container re-sorted per step, and the junction
@@ -41,7 +43,8 @@ export function captureGame({ seed, districts, net, econ, fleet, dem }) {
       id: s.id, pts: s.pts, type: s.type, locked: s.locked, costPaid: s.costPaid ?? 0,
     })),
     districts: districts.list.map((d) => ({
-      name: d.name, cells: [...d.cells], meter: d.growth.meter, need: d.growth.need,
+      name: d.name, type: d.type, color: d.color,
+      cells: [...d.cells], meter: d.growth.meter, need: d.growth.need,
     })),
     econ: {
       budget: econ.budget, spent: econ.spent, earned: econ.earned,
@@ -75,8 +78,16 @@ export function applyGame(save, { districts, net, graph, econ, fleet, dem }) {
   restoreSegments(net, save.segments ?? []);
 
   for (const sd of save.districts ?? []) {
-    const d = districts.byName.get(sd.name);
-    if (!d) continue;
+    let d = districts.byName.get(sd.name);
+    if (!d) {
+      // a district budded in the saved session (G3) — recreate it from the
+      // saved type/color, then carry on with the standard field restore
+      if (!sd.type) continue;
+      d = makeDistrict(sd.name, sd.type,
+        sd.color ?? TYPE_COLORS[sd.type] ?? 0xcccccc, sd.cells ?? []);
+      districts.list.push(d);
+      districts.byName.set(d.name, d);
+    }
     d.cells = new Set(sd.cells);
     d.growth.meter = sd.meter ?? 0;
     d.growth.need = sd.need ?? d.growth.need;

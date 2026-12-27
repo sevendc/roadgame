@@ -30,6 +30,9 @@ export function createDemand(map, districts = createDistricts(map)) {
   const portalNames = new Set((map.extraAnchors ?? []).map((e) => e.name));
   const distList = districts.list.map((d) => ({ name: d.name, type: d.type }));
   return {
+    // the raw type templates — kept for re-resolution when the registry
+    // changes (G3 budding: refreshDemand re-expands them against it)
+    templates: map.demand ?? [],
     routes: resolveRoutes(map.demand ?? [], distList, portalNames),
     portals: portalNames,
     districtNames: distList.map((d) => d.name),
@@ -39,6 +42,23 @@ export function createDemand(map, districts = createDistricts(map)) {
     unserved: 0,   // lifetime count of dropped demand (no route)
     waitingCount: 0,
   };
+}
+
+// Re-expand the templates against the CURRENT registry — called after a new
+// district budded (G3): the type templates immediately serve it, so portal
+// visitors queue at the portals with bubbles until the player connects it.
+// Spawn timers of already-known from→to pairs are preserved (mid-flow cadence);
+// brand-new routes start at t = 0 so the new district's first visitors queue
+// up right away instead of up to 1/rate seconds later.
+export function refreshDemand(dem, districts) {
+  const distList = districts.list.map((d) => ({ name: d.name, type: d.type }));
+  const timers = new Map(dem.routes.map((r) => [`${r.from}→${r.to}`, r.t]));
+  dem.routes = resolveRoutes(dem.templates, distList, dem.portals);
+  for (const r of dem.routes) {
+    const key = `${r.from}→${r.to}`;
+    r.t = timers.has(key) ? timers.get(key) : 0;
+  }
+  dem.districtNames = distList.map((d) => d.name);
 }
 
 // Expand type templates into concrete routes against the district registry.
@@ -84,8 +104,11 @@ export function resolveRoutes(templates, districts, portalNames) {
 // Seed the districts with persistent residents at boot: mostly parked cars
 // along the internal streets (they wake up over time) plus a couple already
 // driving their ambient loop, so districts are alive from the first frame.
-export function seedResidents(dem, net, graph, fleet, perDistrict = 12) {
+// `only` (G3 budding) restricts seeding to one district — the budded one —
+// instead of re-seeding residents into districts that already have them.
+export function seedResidents(dem, net, graph, fleet, perDistrict = 12, only = null) {
   for (const name of dem.districtNames) {
+    if (only && name !== only) continue;
     const anchorKeys = net.anchors.get(name);
     if (!anchorKeys?.length) continue;
     // vehicle mix: prefer the district's ambient entry if it has one

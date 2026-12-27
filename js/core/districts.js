@@ -163,6 +163,35 @@ export function deriveAnchors(cells) {
   ];
 }
 
+// Canonical color per district type — budded districts (G3) pick theirs from
+// this table (map seeds may carry custom colors; buds use the type color).
+export const TYPE_COLORS = {
+  housing: 0xe8c46a,
+  commercial: 0x5fb0a5,
+  industrial: 0x7a8699,
+  shopping: 0xb56ad9,
+};
+
+// One runtime district object — the single shape every consumer reads.
+// `cells` is the source of truth; rect, anchors and the growth meter derive
+// from it. Used by map boot (createDistricts), G3 budding and the savegame
+// (restoring a district that didn't exist at map-load).
+export function makeDistrict(name, type, color, cellKeys) {
+  const cells = new Set(cellKeys);
+  const size = Math.max(1, cells.size);
+  return {
+    name,
+    type: type ?? null, // housing | commercial | industrial | shopping
+    color,
+    cells,
+    rect: rectFromCells([...cells]),
+    anchors: deriveAnchors(cells),
+    // growth meter (read by the growth engine, G2): filled by completed
+    // arrivals from outside the district; need scales with its size
+    growth: { meter: 0, need: 15 + 8 * size },
+  };
+}
+
 // Random starting placement: each seed with no explicit cells draws a cell
 // from the buildable candidates, keeping districts apart. Districts need
 // room to breathe AND room for the player's connecting roads: seed cell
@@ -206,22 +235,12 @@ function assignCells(seeds, rng) {
 export function createDistricts(map, rng = mulberry32(1)) {
   const seeds = map.districtSeeds ?? map.districts ?? [];
   const placed = assignCells(seeds, rng);
-  const list = seeds.map((seed, si) => {
-    const cells = new Set((seed.cells ?? [[placed[si].i, placed[si].j]])
-      .map(([i, j]) => cellKey(i, j)));
-    const size = Math.max(1, cells.size);
-    return {
-      name: seed.name,
-      type: seed.type ?? null,           // housing | commercial | industrial | shopping
-      color: seed.color,
-      cells,
-      rect: rectFromCells([...cells]),
-      anchors: deriveAnchors(cells),
-      // growth meter (read by the growth engine, G2): filled by completed
-      // arrivals from outside the district; need scales with its size
-      growth: { meter: 0, need: 15 + 8 * size },
-    };
-  });
+  const list = seeds.map((seed, si) => makeDistrict(
+    seed.name,
+    seed.type ?? null,
+    seed.color,
+    (seed.cells ?? [[placed[si].i, placed[si].j]]).map(([i, j]) => cellKey(i, j)),
+  ));
   const byName = new Map(list.map((d) => [d.name, d]));
   const byType = (type) => list.filter((d) => d.type === type);
   // all district street stubs, deduped across districts (adjacent districts

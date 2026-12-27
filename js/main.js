@@ -18,7 +18,7 @@ import { createGrowth, growthTick } from './core/growth.js';
 import { setFlatZones } from './core/terrain.js';
 import { mulberry32 } from './core/math2d.js';
 import { createFleet, trafficStep, repairFleet } from './core/traffic.js';
-import { createDemand, demandTick, seedResidents } from './core/demand.js';
+import { createDemand, demandTick, seedResidents, refreshDemand } from './core/demand.js';
 import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime } from './core/economy.js';
 import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.js';
 
@@ -88,6 +88,10 @@ if (bootSave) {
     // the SEED rects; the scene below must sample the restored heights)
     setFlatZones(districts.rects());
     graph = buildGraph(net);
+    // budded districts restored from the save (G3) — the boot-time route
+    // resolution predates them, so re-expand the templates against the
+    // restored registry
+    refreshDemand(dem, districts);
     console.log(`restored saved session (seed ${seed}, ${fleet.cars.length} cars, ${net.segments.size} segments)`);
   }
 }
@@ -329,6 +333,7 @@ function stepSim(dt) {
   // onTick refreshes the growth-meter bars under the district labels
   growthTick(growth, dem, net, graph, fleet, econ, dt, {
     onGrow,
+    onBud,
     onTick: () => { cityFx.updateBars(districts); },
   });
   demandTick(dem, net, graph, fleet, dt);
@@ -353,6 +358,28 @@ function onGrow(grown) {
   trees.refresh();
   vehicles.setParked(net);
   for (const d of grown) hud.toast(`${d.name} grew — new blocks on the map`, false);
+}
+
+// a district budded a brand-new one (G3): the same render cascade as onGrow,
+// plus demand re-resolution (the type templates now serve the new district —
+// its waiting visitors queue at the portals) and a few seeded residents.
+// ORDER MATTERS as in onGrow: ground regen before the road ribbons.
+function onBud(budded) {
+  graph = buildGraph(net);
+  repairFleet(fleet, graph, net);
+  cityFx.refreshDistricts(districts); // terrain flats + ground regen + zone patches
+  disposeRoads(scene, roads);
+  roads = rebuildRoads(scene, net);
+  buildings.rebuild(districts, net);
+  trees.refresh();
+  vehicles.setParked(net);
+  refreshDemand(dem, districts);
+  for (const d of budded) {
+    // a handful of residents (2 driving + 2 parked) — the district is alive
+    // from its first frame, its meter fills from arrivals like any other
+    seedResidents(dem, net, graph, fleet, 4, d.name);
+    hud.toast(`${d.name} budded — connect it to start earning trips`, false);
+  }
 }
 
 window.addEventListener('resize', () => {

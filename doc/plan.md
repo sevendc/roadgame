@@ -3,11 +3,12 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + M1.6 + M2/G1–G2 (growth engine, one-block map) done** · Last updated: 2026-12-26
+Status: **M1 + M1.5 + M1.6 + M2/G1–G3 (growth engine, budding, one-block map) done** · Last updated: 2026-12-27
 
-> Next up: **Growing Districts** (in progress) — G1 (block lattice, runtime
-> district registry, type-based demand) and G2 (growth engine + one-block
-> randomly-placed map) are done; G3 (budding new districts) is next.
+> Next up: **Growing Districts** — G1 (block lattice, runtime
+> district registry, type-based demand), G2 (growth engine + one-block
+> randomly-placed map) and G3 (budding new districts) are done;
+> G4 (feedback/balance pass) is next.
 > Design + milestones in [growth.md](growth.md).
 > Cross-game research on road systems: [research-road-systems.md](research-road-systems.md).
 > Next feature plan (after G3): **Fuel & Towing** — gas stations, EV charging,
@@ -16,6 +17,9 @@ Status: **M1 + M1.5 + M1.6 + M2/G1–G2 (growth engine, one-block map) done** ·
 > follow cam: [inspector.md](inspector.md).
 > Feature plan: **Raised Roads & Bridges** — stepped deck levels, flyover
 > crossings, ramps + pillars: [bridges.md](bridges.md).
+> Feature plan: **Settings & Audio** — ⚙ properties dialog, graphics presets,
+> sound/music volumes, background music via the art pipeline:
+> [settings.md](settings.md).
 
 ## Implementation status
 
@@ -267,6 +271,8 @@ building factory, applied to the fleet:
 
 ### M2/G1 — Districts become runtime state (done 2026-12-26)
 
+### M2/G2 — The growth engine + one-block map (done 2026-12-26)
+
 The prerequisite refactor from [growth.md](growth.md) (design decisions live
 there; details below are the G1 implementation record):
 
@@ -299,7 +305,59 @@ there; details below are the G1 implementation record):
   substrings (`kindForDest` is now a fallback only; buildings render from
   `d.type` — shopping dresses commercial-style until M3).
 
-### M2/G2 — The growth engine + one-block map (done 2026-12-26)
+### M2/G3 — Budding new districts (done 2026-12-27)
+
+A district that cannot annex (12-cell cap or walled in) no longer just pins
+its meter — the pressure **buds a brand-new district** nearby
+(`js/core/growth.js`):
+
+- **Spiral site search** (`findBudSite`): rings of lattice cells around the
+  parent, r = 2..6 (the same 1-cell buffer rule as annexation — a seed's ring
+  streets must never share a lattice line with another district's ring);
+  a candidate must be buildable land (`cellFits`) and road-free in its
+  interior; road-free ring footprint first, ring-junctioning-player-roads
+  cells as the fallback. First ring with a candidate wins, rng picks within.
+- **Type by demand pressure** (`budType`, growth.md §4): score =
+  waiting demand targeting the type + inbound TEMPLATES rates (rate ×
+  sources of `fromType`) − districts already of that type (weights 2 / 60 /
+  10). Templates — not resolved routes — so a type with zero districts still
+  scores. Strictly positive scores only; ties break by the seeded rng. On
+  the testmap this buds Commercial (+5.6), then Housing (+4), then stops —
+  pressure-driven, not a fixed order.
+- **seedDistrict**: `makeDistrict` (new shared factory in `districts.js`,
+  also used by boot + savegame) + the normal locked-ring `growInto` path +
+  `ensureAnchors`; name = type + compass direction from the parent
+  ('Commercial North-East'), uniquified with a numeric suffix (names key
+  `net.anchors`). Parent's meter discharges to 0.
+- **Demand re-resolution** (`demand.js` `refreshDemand`): re-expands the
+  stored type templates against the live registry after a bud — portal
+  demand automatically targets the new district, whose waiting visitors
+  queue at the portals with bubbles (the "connect me" signal). Timers of
+  known from→to pairs are preserved; brand-new routes start at t = 0 so the
+  first visitors appear immediately instead of up to 1/rate s later.
+  `seedResidents(dem, net, graph, fleet, 4, name)` seeds the bud (2 driving
+  + 2 parked).
+- **Savegame v3** (`SAVE_VERSION` bump): districts are saved with
+  `type`/`color` and `applyGame` recreates unknown names — budded districts
+  survive reloads and share links. main.js re-resolves demand after a
+  restore. Render cascade `hooks.onBud` mirrors `onGrow` (graph, repair,
+  terrain/zones/roads/buildings/trees, parked cars) + toast.
+- **Caps**: `MAX_DISTRICTS = 12` per map (growth.md §3.3) — budding stops at
+  the cap and the meter pins; `growth.maxDistricts`/`growth.budRings` are
+  test-tunable fields.
+- **Tests**: `test/growth.test.mjs` (52 checks): cap→bud, landlocked-with-
+  pressure buds outside the walls, landlocked-unpressured pins, type scoring
+  order (comparative rates), strictly-positive rule, portal auto-target +
+  t=0 refresh, district cap, same-seed determinism of the bud.
+  `test/savegame.test.mjs` §2b round-trips a bud. Browser E2E §9b: walls a
+  district via real addSegments, forces the meter, asserts the bud, the
+  re-resolved portal routes and the waiting bubbles; §10 asserts the bud
+  survives the autosave reload. *(Test-infra: the headless renderer died
+  after minutes of software WebGL in this environment — the suite now runs
+  full Chromium (`channel: 'chromium'`, `--disable-dev-shm-usage`) and polls
+  for sim events instead of fixed wall-clock waits.)*
+
+
 
 - **`js/core/growth.js` (new, pure JS, `test/growth.test.mjs`)** — every 2 s
   per district: drain `econ.arrivals` into the growth meter
@@ -805,8 +863,8 @@ traffic state → citymesh/vehicles (interpolated every frame)
 
 ### M2 — The city lives
 - [x] Growth: growing districts per [growth.md](growth.md) — G1 (lattice +
-      registry + type demand) and G2 (growth engine, one-block map) done;
-      G3 budding + G4 feedback/balance remain
+      registry + type demand), G2 (growth engine, one-block map) and
+      G3 (budding) done; G4 feedback/balance remains
 - [ ] Demand generation + in-game clock + rush hour curve
 - [ ] Intersections: priority rules → adaptive lights
 - [ ] Economy payouts, HUD stats
@@ -814,6 +872,10 @@ traffic state → citymesh/vehicles (interpolated every frame)
 ### Fuel & Service (planned — see [fuel.md](fuel.md))
 - [ ] Per-car fuel, Fuel & Charge stations, low-fuel reroute, towing + Service Depot
       (F1–F5 in fuel.md; starts after G3)
+
+### Settings & Audio (planned — see [settings.md](settings.md))
+- [ ] ⚙ Properties dialog: graphics presets/toggles + audio volumes, settings
+      store (S1–S3 in settings.md; music S3 waits on a ComfyUI music workflow)
 
 ### M3 — Game
 - [ ] Objectives, stars, map select

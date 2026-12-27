@@ -1,4 +1,4 @@
-// Growth engine (G2, doc/growth.md §4): districts that receive delivered
+// Growth engine (G2+G3, doc/growth.md §4): districts that receive delivered
 // traffic slowly annex adjacent block cells — the city grows around the
 // player's network. Pure sim: street lines are added through the normal
 // locked-line path (buildFromLines), anchors re-register on the new outer
@@ -8,21 +8,38 @@
 //
 // Growth pauses while the district's fleet is mostly crawling (don't reward
 // gridlock with more city) and caps at MAX_CELLS per district. A district
-// with no buildable neighbour just keeps its meter capped ("landlocked";
-// HUD signal + budding come with G3).
+// that cannot annex (capped or walled in) discharges its pressure by
+// BUDDING a brand-new district nearby (G3): spiral site search, type by
+// demand pressure, street ring + anchors + a few residents. Only when no
+// site or no pressured type exists does the meter pin ("landlocked").
 //
 // Pure JS (no three.js), Node-testable: test/growth.test.mjs.
 
 import { buildFromLines, ensureAnchors } from './roadgraph.js';
 import { setFlatZones } from './terrain.js';
 import { segSegIntersect, dist } from './math2d.js';
-import { cellKey, parseCell, cellRect, cellFits, cellBorders, deriveAnchors, rectFromCells } from './districts.js';
+import {
+  cellKey, parseCell, cellRect, cellFits, cellBorders, deriveAnchors,
+  rectFromCells, makeDistrict, TYPE_COLORS,
+} from './districts.js';
 
 export const GROWTH_TICK = 2.0; // seconds between growth ticks
 export const MAX_CELLS = 12;    // per district; forces budding (G3)
+export const MAX_DISTRICTS = 12; // per map (growth.md §3.3); budding stops here
 
 const CRAWL_SHARE = 0.3;   // >30% of the fleet crawling ⇒ growth paused
 const PAUSE_GRACE = 3;     // sustained gridlock seconds before pausing
+const BUD_RINGS = 6;       // bud site search: spiral out to 6 lattice cells (~240 m)
+
+// Demand-pressure scoring (growth.md §4, seedDistrict step 2):
+// score = waiting demand targeting the type + inbound template rates
+//         − districts already of that type.
+// The type must score STRICTLY positive — the city buds what it is actually
+// missing, and a type the templates never ask for never buds.
+const WAIT_W = 2;    // per queued (unserved) demand entry targeting the type
+const RATE_W = 60;   // per second of inbound template rate (≈ a minute of traffic)
+const COUNT_W = 10;  // per existing district of the type
+const BUD_TYPES = ['housing', 'commercial', 'industrial', 'shopping'];
 
 export function createGrowth(districts, rng = Math.random) {
   return {
@@ -30,19 +47,22 @@ export function createGrowth(districts, rng = Math.random) {
     rng,
     t: GROWTH_TICK,
     pauseT: new Map(), // district name → sustained gridlock seconds
+    budRings: BUD_RINGS,        // test hook: shrink the bud search radius
+    maxDistricts: MAX_DISTRICTS,
   };
 }
 
 // One growth tick every GROWTH_TICK sim-seconds: drain arrivals into each
-// district's meter, and grow the districts whose meter is full. Returns the
-// districts that grew this tick (usually 0 or 1).
+// district's meter, and grow (or bud) the districts whose meter is full.
+// Returns the districts that changed this tick (annexed or budded).
 export function growthTick(growth, dem, net, graph, fleet, econ, dt, hooks = {}) {
   growth.t -= dt;
   if (growth.t > 0) return [];
   growth.t += GROWTH_TICK;
 
   const grown = [];
-  for (const d of growth.districts.list) {
+  const budded = [];
+  for (const d of [...growth.districts.list]) { // snapshot: budding appends
     // gridlock guard: pause while the district's own fleet is stuck crawling
     const crawling = districtCrawling(fleet, d.name);
     const pauseT = (growth.pauseT.get(d.name) ?? 0) + (crawling ? GROWTH_TICK : -2 * GROWTH_TICK);
@@ -54,10 +74,18 @@ export function growthTick(growth, dem, net, graph, fleet, econ, dt, hooks = {})
     if (arrivals) econ.arrivals.set(d.name, 0);
     const total = d.growth.meter + arrivals;
     if (total < d.growth.need) { d.growth.meter = total; continue; }
-    // caps: max size, or no buildable neighbour (landlocked) → meter pins
-    if (d.cells.size >= MAX_CELLS) { d.growth.meter = d.growth.need; continue; }
-    const cell = chooseCell(d, net, graph, econ, growth.rng, growth.districts);
-    if (!cell) { d.growth.meter = d.growth.need; continue; }
+    // capped or no buildable neighbour → the pressure BUDS a new district
+    // (G3); only when nothing can bud does the meter pin ("landlocked")
+    let cell = null;
+    if (d.cells.size < MAX_CELLS) {
+      cell = chooseCell(d, net, graph, econ, growth.rng, growth.districts);
+    }
+    if (!cell) {
+      const bud = budDistrict(growth, d, dem, net);
+      if (bud) { d.growth.meter = 0; budded.push(bud); }
+      else d.growth.meter = d.growth.need;
+      continue;
+    }
 
     // grow: annex the cell, add its missing border streets
     growInto(d, cell, net);
@@ -70,14 +98,16 @@ export function growthTick(growth, dem, net, graph, fleet, econ, dt, hooks = {})
     grown.push(d);
   }
 
-  if (grown.length) {
+  const changed = grown.concat(budded);
+  if (changed.length) {
     setFlatZones(growth.districts.rects());
-    hooks.onGrow?.(grown);
+    if (grown.length) hooks.onGrow?.(grown);
+    if (budded.length) hooks.onBud?.(budded);
   }
   // meters move on every tick (drained arrivals), not only on growth —
   // renderers use this to refresh growth-meter UI
   hooks.onTick?.(growth.districts);
-  return grown;
+  return changed;
 }
 
 // is most of this district's fleet stuck crawling? (the frustration signal
@@ -90,6 +120,130 @@ function districtCrawling(fleet, name) {
     if ((car.stuckT ?? 0) > 2.5) stuck++;
   }
   return total > 0 && stuck / total > CRAWL_SHARE;
+}
+
+// --- G3: budding a brand-new district -----------------------------------------
+
+// A district that cannot annex (capped, or walled in) discharges its growth
+// pressure by seeding a NEW district nearby: spiral site search → strongest
+// demand-pressure type → street ring + anchors through the normal locked
+// path. Registration (list/byName) is the caller's render cascade hook
+// (main.js `onBud`) to rebuild zones/buildings and re-resolve demand.
+// Returns the new district or null (no site / no pressured type / at the
+// per-map district cap).
+function budDistrict(growth, parent, dem, net) {
+  const reg = growth.districts;
+  if (reg.list.length >= growth.maxDistricts) return null;
+  const site = findBudSite(growth, parent, net);
+  if (!site) return null;
+  const type = budType(dem, reg, growth.rng);
+  if (!type) return null;
+  const d = makeDistrict(budName(type, parent, site, reg), type,
+    TYPE_COLORS[type] ?? 0xcccccc, [site.key]);
+  reg.list.push(d);
+  reg.byName.set(d.name, d);
+  // street ring (locked) through the normal locked-line path; rect and
+  // anchors are already derived on the single cell (makeDistrict)
+  growInto(d, { key: site.key, i: site.i, j: site.j }, net);
+  ensureAnchors(net, [{ name: d.name, anchors: d.anchors }]);
+  return d;
+}
+
+// Spiral site search (growth.md §4): rings of lattice cells around the
+// parent, r = 2..budRings; the first ring with a candidate wins and the rng
+// picks within it. A candidate keeps the same rules as annexation: buildable
+// land (cellFits), the 1-cell buffer around EVERY district (a seed's ring
+// streets must never share a lattice line with another district's ring),
+// and a road-free interior; road-free ring footprint first, ring streets
+// junctioning player roads as the fallback (same tiers as chooseCell).
+function findBudSite(growth, parent, net) {
+  const blocked = new Set(); // chebyshev-1 neighborhoods of all districts' cells
+  for (const other of growth.districts.list) {
+    for (const key of other.cells) {
+      const { i, j } = parseCell(key);
+      for (let di = -1; di <= 1; di++) {
+        for (let dj = -1; dj <= 1; dj++) blocked.add(cellKey(i + di, j + dj));
+      }
+    }
+  }
+  let i0 = Infinity, i1 = -Infinity, j0 = Infinity, j1 = -Infinity;
+  for (const key of parent.cells) {
+    const { i, j } = parseCell(key);
+    if (i < i0) i0 = i;
+    if (i > i1) i1 = i;
+    if (j < j0) j0 = j;
+    if (j > j1) j1 = j;
+  }
+  const chebFromParent = (i, j) =>
+    Math.max(Math.max(i0 - i, i - i1, 0), Math.max(j0 - j, j - j1, 0));
+  for (let r = 2; r <= growth.budRings; r++) {
+    const clean = [];
+    const crossing = [];
+    for (let i = i0 - r; i <= i1 + r; i++) {
+      for (let j = j0 - r; j <= j1 + r; j++) {
+        if (chebFromParent(i, j) !== r) continue;
+        if (blocked.has(cellKey(i, j))) continue;
+        if (!cellFits(i, j)) continue;
+        if (cellHasRoads(i, j, net)) continue;
+        (cellTouchesPlayerRoads(i, j, net) ? crossing : clean)
+          .push({ i, j, key: cellKey(i, j) });
+      }
+    }
+    const pool = clean.length ? clean : crossing;
+    if (pool.length) return pool[(growth.rng() * pool.length) | 0];
+  }
+  return null;
+}
+
+// Demand-pressure type scoring (growth.md §4). Waiting demand counts entries
+// queued at the portals; inbound pressure comes from the TEMPLATES (not the
+// resolved routes) so a type with no districts yet still scores — rate ×
+// sources of the template's fromType is exactly the total resolveRoutes
+// expands into routes once the type exists. Ties break by the seeded rng.
+function budType(dem, reg, rng) {
+  const score = new Map(BUD_TYPES.map((t) => [t, 0]));
+  for (const w of dem?.waiting ?? []) {
+    if (score.has(w.toType)) score.set(w.toType, score.get(w.toType) + WAIT_W);
+  }
+  for (const tpl of dem?.templates ?? []) {
+    const t = tpl.toType;
+    if (!t || !score.has(t)) continue;
+    const sources = tpl.from
+      ? 1
+      : reg.list.filter((d) => d.type === tpl.fromType).length;
+    score.set(t, score.get(t) + tpl.rate * sources * RATE_W);
+  }
+  for (const d of reg.list) {
+    if (score.has(d.type)) score.set(d.type, score.get(d.type) - COUNT_W);
+  }
+  let best = 0;
+  for (const s of score.values()) if (s > best) best = s;
+  if (best <= 0) return null;
+  const tied = [...score.entries()].filter(([, s]) => s === best).map(([t]) => t);
+  return tied[(rng() * tied.length) | 0];
+}
+
+// Name a bud after its type + compass direction from the parent, with a
+// numeric suffix when the name is taken ('Commercial North-East',
+// 'Housing South 2', ...). Names must be unique — they key net.anchors.
+function budName(type, parent, site, reg) {
+  const cap = type[0].toUpperCase() + type.slice(1);
+  let i0 = Infinity, i1 = -Infinity, j0 = Infinity, j1 = -Infinity;
+  for (const key of parent.cells) {
+    const { i, j } = parseCell(key);
+    if (i < i0) i0 = i;
+    if (i > i1) i1 = i;
+    if (j < j0) j0 = j;
+    if (j > j1) j1 = j;
+  }
+  const dx = site.i - (i0 + i1) / 2;
+  const dz = site.j - (j0 + j1) / 2;
+  const ns = dz < -0.25 ? 'North' : dz > 0.25 ? 'South' : '';
+  const ew = dx > 0.25 ? 'East' : dx < -0.25 ? 'West' : '';
+  const dir = [ns, ew].filter(Boolean).join('-') || 'New';
+  let name = `${cap} ${dir}`;
+  for (let n = 2; reg.byName.has(name); n++) name = `${cap} ${dir} ${n}`;
+  return name;
 }
 
 // pick the neighbour cell to annex (growth.md §3.2 + §3.1), in tiers:

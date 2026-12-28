@@ -12,7 +12,9 @@ Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2 done** · Last updated: 2
 > Design + milestones in [growth.md](growth.md).
 > Cross-game research on road systems: [research-road-systems.md](research-road-systems.md).
 > Next feature plan (after G3): **Fuel & Towing** — gas stations, EV charging,
-> per-car fuel, tow trucks: [fuel.md](fuel.md).
+> per-car fuel, tow trucks: [fuel.md](fuel.md). Owner idea (2026-12-28): if a
+> car runs dry and no service comes, a little guy walks over and **pushes the
+> car to the nearest gas station** (fuel.md §F3).
 > Companion UI plan: **Car Inspector** — select a car, route overlay, plate,
 > follow cam: [inspector.md](inspector.md).
 > Feature plan: **Raised Roads & Bridges** — stepped deck levels, flyover

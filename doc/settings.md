@@ -159,7 +159,9 @@ contract exactly.
 - [ ] ⚙ topbar button + `#propdialog` DOM (`properties.js`), live-apply,
       hotkey/pointer isolation, Esc/× close
 - [ ] Graphics knobs wired: AO toggle, water reflections, resolution scale,
-      fog distance; presets
+      fog distance, tone mapping/exposure, specular + bump-map quality,
+      volumetric fog + clouds — **every effect individually off-able**
+      (plan.md M5); presets (low/medium/high)
 - [ ] Browser E2E: open dialog, flip toggles → renderer state changes with
       zero console errors; settings survive a reload
 

@@ -348,6 +348,61 @@ Player-placed dual station (`js/core/service.js`, `js/render/stations.js`):
   (real placement click → registry/split/budget/anchor assertions, then a
   forced-low car drives reroute → park → fee → resume at 4× sim speed).
 
+### Fuel/F2.5 — open station, grid lots, limp regen (done 2026-12-28)
+
+Owner-requested revision of the F2/F1 behavior (fuel.md §F2.5):
+
+- **Cars drive INTO the lot** (was: parked on the roadside shoulder beside
+  the station). On arrival the car leaves the lane into mode `'refuel'` —
+  a short tweened driveway path (road → lot front → pump slot, `smoothPath`
+  corners, `LOT_SPEED` crawl) owned end-to-end by the service tick
+  (`serviceFuelArrive` / `advanceLot` in service.js; pump slot poses come
+  from `slotPose(st, i)` on the lot's local frame — two pump slots beside the
+  islands + a center-aisle waiting spot). The slot timer starts at the pump;
+  after the slot the car pays the fee, backs out along the same path, and
+  `resumeRoute` re-enters the lane. traffic.js Phase A/B/C/D + `repairFleet`
+  skip the mode; `car.lot` is plain data (savegame-safe).
+- **Lots snap to the 10 m lattice** (`gridSnap` in buildtools.js — hover
+  ghost + click both snapped; no free placement).
+- **Regen revision**: with a station on the map, main.js passes
+  `fuelRegen: 'limp'` — stranded cars charge only `FUEL_LIMP = 0.15`
+  (traffic.js), then wake and limp to a pump (stranding again en route is
+  fine: each limp cycle covers ~290–360 m toward the station). The full
+  4-minute fail-safe stays the default only for stationless maps;
+  `fuelRegen === false` is reserved for F3 (a tow en route). This is what
+  makes station visits actually happen — before it, stranded cars refilled
+  in place and never drove to the station.
+- **Tests**: fuel.test.mjs §5b (limp cap, early wake, trip preservation);
+  service.test.mjs §5/§6 rewritten for the drive-in flow (pump-slot pose +
+  off-road assertions); browser E2E §13 close-up screenshot at the pump.
+
+### Fuel/F2.6 — asphalt lot, bulldoze, station stats (done 2026-12-28)
+
+Owner-requested follow-ups (fuel.md §F2.6):
+
+- **Paved lot**: the apron uses the road asphalt texture (`asphalt` mat in
+  houses.js spec + stations.js materials), and `stations.js` adds a 19 m-wide
+  driveway ribbon from the lot front to the road centerline
+  (`ribbonGeometry`, world coords, hidden-under-road overlap, apron-hidden
+  seam — no z-fighting discipline violations). Cars now visibly drive from
+  asphalt to asphalt.
+- **Bulldozing**: `removeStation` / `stationAt` in service.js; the bulldoze
+  tool checks the lot first via `onStationDoze` (main.js: registry + anchor
+  cleared, 30% refund, rebuild + renderer sync). Fleet recovery: lot cars
+  finish their out-tween; en-route cars park at the empty curb and are
+  resumed fee-less by the service tick (its parked-completion branch now
+  also handles parked cars with `refuelDestNode` but no station).
+- **Selectable stations with service stats**: per-station `served` / `earned`
+  / served-timestamp `log`; `serviceRate` = rolling customers/hour over the
+  last 10 sim-minutes. The inspector picks stations (larger grab sphere,
+  cars first), scales the ring to the lot, hides Follow, and shows served /
+  earned / customers-per-hour / pumps busy / open-since. Stats survive the
+  savegame round-trip.
+- **Tests**: service.test.mjs §1 asphalt mat, §5 stat counters + rate, §7
+  stat round-trip, new §8 bulldoze (registry/anchor/refund/fleet recovery);
+  browser E2E §13 adds the select-station panel check and a real-bulldoze
+  click (refund + registry + renderer cleared, shot 11c).
+
 ### M2/G2 — The growth engine + one-block map (done 2026-12-26)
 
 The prerequisite refactor from [growth.md](growth.md) (design decisions live

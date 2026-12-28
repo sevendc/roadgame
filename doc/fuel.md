@@ -23,7 +23,7 @@ savegame.js / buildtools.js).
 | Tow income | **Depot tows earn a flat fee per completed tow**; highway-spawned fallback tows earn the player nothing (municipal service) |
 | Station income | Refuel/charge fees belong to the player who built the station, regardless of who towed the car there |
 | Building availability | Fuel & Charge station placeable from the start; **Service Depot unlocks after the first station is placed** |
-| Map with NO stations at all | **F1 fail-safe**: stranded cars trickle-charge back to full over ~4 sim-minutes and resume their trip — the game must not accumulate dead cars before the service economy exists. Gated OFF (`hooks.fuelRegen === false`) once **towing exists (F3)** — until then stranding must always have a recovery path; with stations but no tows (F2), low-fuel cars reroute to stations so stranding becomes rare |
+| Map with NO stations at all | **F1 fail-safe**: stranded cars trickle-charge back to full over ~4 sim-minutes and resume their trip — the game must not accumulate dead cars before the service economy exists. **Revised (2026-12-28, owner request): with a station on the map** the trickle only charges a *limp margin* (`FUEL_LIMP = 0.15`, traffic.js) — just enough to reach a pump; the car wakes early and the service tick reroutes it to the station. The full fail-safe stays only for stationless maps; `hooks.fuelRegen === false` is reserved for cars with a tow en route (F3) |
 
 ## 2. The loop
 
@@ -86,11 +86,15 @@ is lost, and the tow traffic adds wear to the network.
 - **F1 fail-safe (no stations yet)**: the traffic step trickle-charges
   stranded cars `+dt / 240 s` of sim time; at full tank the car re-enters its
   lane at its own arc position (mirroring `pullOut`, but keeping the mid-trip
-  zone fields) and continues the stored route tail. `hooks.fuelRegen === false`
-  turns the regen off — the gate flips in **F3** (towing), not F2: until tows
-  exist, stranding must keep a recovery path; with stations but no tows,
-  low-fuel cars reroute to stations so stranding becomes rare. The bubble
-  stays on the whole time.
+  zone fields) and continues the stored route tail. **Revised 2026-12-28
+  (owner request): once a station exists on the map, main.js passes
+  `fuelRegen: 'limp'`** — the trickle only charges up to `FUEL_LIMP = 0.15`
+  (traffic.js, ~290–360 m of range), then wakes the car; the service tick
+  reroutes it to the station and it limps there (if the trip is longer than
+  the margin, it strands again and limp-charges again — slow progress toward
+  the pump, never a free refill). The full fail-safe remains the default only
+  while NO station exists; `fuelRegen === false` is reserved for F3 (a tow en
+  route). The bubble stays on the whole time.
 - Bubble kind `'broken'` (new canvas icon, wrench/gas-can) while stranded;
   `'fuel'` (pump icon) while rerouting on low fuel. Same `car.bubble =
   { kind, until }` mechanism as frustration bubbles.
@@ -104,7 +108,9 @@ is lost, and the tow traffic adds wear to the network.
 
 - **Placement tool** — a new buildtools mode (tool `fuelStation` in the HUD
   toolbar; add to the `cam.setBuildMode` predicate alongside road tools).
-  Click → validate → `charge(econ, COST)` → register + render. Validation
+  Click → validate → `charge(econ, COST)` → register + render. **Placement
+  snaps to the 10 m lattice** (`gridSnap` in buildtools.js, 2026-12-28 owner
+  request — lots sit on the grid, no free placement). Validation
   follows `validateAll`'s pattern: buildable land (`isWater`, slope, outside
   the highway corridor), not on a road, not overlapping building obstacles
   (`buildings.spots` rect test), **within ~14 m of a road centerline** (the
@@ -116,14 +122,16 @@ is lost, and the tow traffic adds wear to the network.
   at the adjacent shoulder — no driveway lane graph, no off-road driving.
   *Verify* that the mid-street split node behaves as a pass-through
   continuation in junction control (no crossing arms → no stop line).
-- **Refueling**: the station owns N = 3 shoulder slot poses near its anchor
-  (position + heading, deterministic from station seed). An arriving car takes
-  a free slot (parks like `parkCar`, `fuelStop = stationId`, no
-  `parkUntil` — the service tick owns the timer); a queued car waits on the
-  shoulder behind and retries every few s (the `pullOut → 'busy'` precedent).
-  After the slot time (gas ~8 s, EV ~16 s) the car pays the fee, fuel = 1,
-  releases the slot, and re-routes to its original destination via
-  `pullOut` + fresh `findRoute`.
+- **Refueling**: the station owns N = 3 slot poses near its anchor — two pump
+  slots beside the islands ON the lot (local x = ±5.2, nose toward the shop)
+  plus a center-aisle waiting spot (**revised 2026-12-28**: the open
+  forecourt is the stage — cars leave the lane, drive into the lot along a
+  short tweened driveway path, and visibly park at a pump). An arriving car
+  takes a free slot and switches to mode `'refuel'` (`car.lot` holds the
+  path/slot/phase, owned by the service tick); the slot timer starts when it
+  reaches the pump. After the slot time (gas ~8 s, EV ~16 s) the car pays the
+  fee, fuel = 1, backs out along the same path, and re-routes to its original
+  destination via `pullOut`-style `resumeRoute` + fresh route tail.
 - **Fees** (starting values, tune in F5): car/wagon $10, van $14, boxTruck $18,
   heavyTruck $24, EV $6. Counted into new `econ` counters (`fuelEarned`,
   `towEarned`) + `econ.events` entries so the income graph can split sources later.
@@ -249,19 +257,59 @@ serviceTick(state, fleet, graph, net, econ, dt, hooks)   // every ~1 s:
       at capacity (3 soft slots) it keeps driving; the original destination
       is parked in `refuelDestNode`
 - [x] Refuel stop: arrival hook split (`onFuelArrive` in traffic.js Phase A) —
-      the car parks via `parkCar` on the shoulder, occupies the pump for
-      REFUEL_S (8 s gas) / CHARGE_S (16 s EV), pays the flat fee through
-      `economy.earn(econ, fee, 'fuel')`, tops the tank, and resumes the
-      interrupted trip (zone fields preserved, same speed-bonus hit as any
-      delay); `parkedPhase` skips fuelStop/refuel cars
+      the car LEAVES THE LANE and drives into the lot (mode `'refuel'` with a
+      tweened driveway path; revised 2026-12-28 so the pumps are visibly used)
+      — parks beside a pump island for REFUEL_S (8 s gas) / CHARGE_S (16 s EV),
+      pays the flat fee through `economy.earn(econ, fee, 'fuel')`, tops the
+      tank, backs out, and resumes the interrupted trip (zone fields
+      preserved, same speed-bonus hit as any delay); `parkedPhase` skips
+      fuelStop/refuel cars; repairFleet treats `'refuel'` like parked
 - [x] Node test `test/service.test.mjs` (~35 checks: factory determinism,
       validation matrix, driveway split + routable anchor, reroute/no-reroute,
       soft capacity, arrive→fee→resume, EV timing, savegame round-trip incl.
       anchor re-registration); browser E2E §13 places a station with real
       clicks and drives one car through reroute → park → fee → resume
-- Deferred to F5: bulldozing stations, per-station fee variation, the
+- Deferred to F5: per-station fee variation, the
   "⛽ queued at station" queued-car slot-wait polish (over-capacity arrivals
-  currently queue implicitly on the shoulder)
+  currently queue implicitly on the shoulder, and a car that races for the
+  last pump is served there)
+
+### F2.5 — station visibility + regen revision *(done 2026-12-28, owner
+### request)*
+- [x] Lots snap to the 10 m lattice (`gridSnap` in buildtools.js; hover ghost
+      + click both snapped) — no free placement
+- [x] Cars drive INTO the lot: mode `'refuel'` tween (service.js
+      `serviceFuelArrive` / `advanceLot`; pump slots from `slotPose` on the
+      lot's local frame) — in → pump → back out → resume; the service tick
+      owns the car end to end; traffic.js Phase A/B/C/D + repairFleet skip
+      the mode; inspector label; savegame serializes `car.lot` as plain data
+- [x] Regen revision (owner request): stranded cars only regenerate "a little"
+      when a station exists — `fuelRegen: 'limp'` caps the trickle at
+      `FUEL_LIMP = 0.15`, then the car wakes and limps to a pump; the full
+      fail-safe stays for stationless maps; `false` reserved for F3 tows
+- [x] Node tests: fuel.test.mjs 5b (limp cap + wake + trip preservation),
+      service.test.mjs §5/§6 rewritten for the drive-in flow (pump-slot pose
+      assertion, off-road assertion, fee, resume)
+
+### F2.6 — asphalt lot, bulldoze, station stats *(done 2026-12-28, owner
+### request)*
+- [x] The lot reads as pavement: the apron spec switched to the `asphalt` mat
+      (the road texture, over-unity tint) and a world-coord driveway ribbon
+      (`ribbonGeometry`, 19 m wide, lot front → road centerline; the road
+      ribbon hides the centerline overlap, the apron hides the seam — same
+      constant-lift discipline, no jitter). Renderer drops both on removal.
+- [x] Bulldozing stations (fuel.md F5): a doze click on the lot
+      (`stationAt` point-in-lot test) removes the station — registry +
+      anchor group cleared, 30% refund, graph/renderer rebuilt; the driveway
+      split node stays as a plain pass-through. Cars already on the lot
+      finish their back-out and resume; cars en route park at the vanished
+      curb and are resumed by the service tick (no fee, no refill).
+- [x] Station stats + selection: per-station `served` / `earned` / `log`
+      (service stats recorded where the fee is paid); the Select tool picks
+      stations (bigger grab sphere, cars win close contests) and the
+      inspector panel shows customers served, money made, rolling
+      customers/hour (10 min window), pumps busy and open-since. Savegame
+      round-trips the stat fields.
 
 ### F3 — Towing
 - [ ] `towTruck` vehicle type + `cars.js` factory + hitched-car rendering

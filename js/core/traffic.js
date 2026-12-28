@@ -33,7 +33,10 @@ const SIM = {
 // (hooks.fuelRegen === false) — refueling at stations / towing (F3) must be
 // the actual answer; the trickle only keeps a stationless map playable.
 export const FUEL_LOW = 0.25;
-export const FUEL_REGEN_S = 240;
+export const FUEL_REGEN_S = 240; // stranded trickle-charge: full tank over 4 min
+// 'limp' regen cap (fuel.md F2): with a station on the map a stranded car
+// charges only this much, just enough to reach a pump — not a free refill.
+export const FUEL_LIMP = 0.15;
 
 export function createFleet() {
   return { cars: [], nextId: 1, simT: 0, tick: 0, used: [], byId: new Map() };
@@ -48,7 +51,7 @@ export function despawn(fleet, car) {
 
 // --- junction movement bookkeeping -------------------------------------------
 
-function releaseCrossing(car) {
+export function releaseCrossing(car) {
   if (car.crossNode && car.crossNode.crossing) {
     car.crossNode.crossing.delete(car.id);
   }
@@ -525,7 +528,7 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
   // Phase A: transitions & arrivals & crossing release
   for (let i = fleet.cars.length - 1; i >= 0; i--) {
     const car = fleet.cars[i];
-    if (car.mode === 'parked' || car.mode === 'stranded') continue;
+    if (car.mode === 'parked' || car.mode === 'stranded' || car.mode === 'refuel') continue;
     const edge = graph.edges.get(car.edgeId);
     if (!edge) { hooks.onBlocked?.(car); despawn(fleet, car); continue; }
 
@@ -598,7 +601,7 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
   // Phase B: container bookkeeping (cars sorted into lane/connector lists)
   fleet.used.length = 0;
   for (const car of fleet.cars) {
-    if (car.mode === 'parked' || car.mode === 'stranded') continue;
+    if (car.mode === 'parked' || car.mode === 'stranded' || car.mode === 'refuel') continue;
     let obj;
     if (car.mode === 'lane') {
       const edge = graph.edges.get(car.edgeId);
@@ -617,7 +620,7 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
 
   // Phase C: IDM acceleration + junction slot requests + integration
   for (const car of fleet.cars) {
-    if (car.mode === 'parked' || car.mode === 'stranded') continue;
+    if (car.mode === 'parked' || car.mode === 'stranded' || car.mode === 'refuel') continue;
     const edge = car.mode === 'lane' ? graph.edges.get(car.edgeId) : null;
     const v0 = Math.min(car.veh.maxSpeed, edge ? edge.speed : car.conn.speed);
     let gap = Infinity, dV = 0;
@@ -765,7 +768,7 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
   // A car crawling well below its desired speed builds frustration; past a
   // threshold it pops an angry bubble (rate-limited per car).
   for (const car of fleet.cars) {
-    if (car.mode === 'parked' || car.mode === 'stranded') { car.stuckT = 0; continue; }
+    if (car.mode === 'parked' || car.mode === 'stranded' || car.mode === 'refuel') { car.stuckT = 0; continue; }
     const v0ref = car._v0 ?? car.veh.maxSpeed;
     const ratio = car.v / Math.max(v0ref, 1);
     if (ratio < 0.35) car.stuckT = (car.stuckT ?? 0) + dt;
@@ -783,21 +786,30 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
     }
   }
 
-  // fuel-regen fail-safe (fuel.md F1): with no stations on the map, stranded
-  // cars trickle-charge back to full (VERY slowly) and resume their
-  // interrupted trip — a stationless map must not accumulate dead cars.
-  // fuel.md F2 turns the regen off (hooks.fuelRegen === false) once real
-  // stations exist: refueling/towing becomes the actual answer.
-  if (hooks.fuelRegen !== false) {
+  // fuel-regen (fuel.md F1): hooks.fuelRegen selects the recovery mode for
+  // stranded cars —
+  //   true/undefined : the F1 fail-safe — trickle back to FULL over
+  //                    FUEL_REGEN_S and resume the interrupted trip (the
+  //                    default; main.js keeps it while NO station exists: a
+  //                    stationless map must not accumulate dead cars).
+  //   'limp'         : stations exist (fuel.md F2) — charge only to FUEL_LIMP,
+  //                    then wake; the car limps off the shoulder and the
+  //                    service tick reroutes it to the nearest station (main.js
+  //                    passes 'limp' once a station is on the map).
+  //   false          : no regen at all — a tow is already on its way (fuel.md
+  //                    F3 will pass this for cars with a tow en route).
+  const regenMode = hooks.fuelRegen ?? true;
+  if (regenMode) {
+    const cap = regenMode === 'limp' ? FUEL_LIMP : 1;
     for (const car of fleet.cars) {
       if (car.mode !== 'stranded') continue;
-      car.fuel = Math.min(1, (car.fuel ?? 0) + dt / FUEL_REGEN_S);
+      if ((car.fuel ?? 0) < cap) car.fuel = Math.min(cap, (car.fuel ?? 0) + dt / FUEL_REGEN_S);
       // keep the broken bubble visible, staggered by id so a mass breakdown
       // doesn't eat the whole bubble pool
       if ((fleet.simT + car.id) % 4 < dt) {
         car.bubble = { kind: 'broken', until: fleet.simT + 2.4 };
       }
-      if (car.fuel >= 1) unstrandCar(fleet, graph, car);
+      if ((car.fuel ?? 0) >= cap) unstrandCar(fleet, graph, car);
     }
   }
 }
@@ -826,9 +838,10 @@ export function repairFleet(fleet, graph, net) {
   for (let i = fleet.cars.length - 1; i >= 0; i--) {
     const car = fleet.cars[i];
 
-    if (car.mode === 'parked' || car.mode === 'stranded') {
+    if (car.mode === 'parked' || car.mode === 'stranded' || car.mode === 'refuel') {
       // parked cars only need their spot edge to still exist (stranded cars
-      // set parkEdgeId on the shoulder spot they occupy, same check)
+      // set parkEdgeId on the shoulder spot they occupy, same check; refuel
+      // cars keep the arrival edge while they sit on the station lot)
       if (car.parkEdgeId && !graph.edges.has(car.parkEdgeId)) {
         fleet.cars.splice(i, 1);
         fleet.byId.delete(car.id);

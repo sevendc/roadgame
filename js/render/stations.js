@@ -6,8 +6,28 @@
 import * as THREE from 'three';
 import { groundHeight } from '../core/terrain.js';
 import { createGasStation } from './houses.js';
+import { ribbonGeometry } from './citymesh.js';
 
 const LABEL_SCALE = 7;
+
+// asphalt textures for the lot: same source as the road ribbons. The apron
+// box needs a higher repeat (BoxGeometry UVs span 0..1 per face); the
+// driveway ribbon uses world-affine UVs — repeat 1, same tiling as roads.
+const TEX_APRON = (() => {
+  const tex = new THREE.TextureLoader().load('assets/textures/asphalt.png');
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 2);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+})();
+const TEX_DRIVE = (() => {
+  const tex = new THREE.TextureLoader().load('assets/textures/asphalt.png');
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+})();
 
 function makeLabel(text) {
   const canvas = document.createElement('canvas');
@@ -52,6 +72,8 @@ const MATS = {
   metal: () => new THREE.MeshLambertMaterial({ color: 0xffffff }),
   door: () => new THREE.MeshLambertMaterial({ color: 0x6b4a35 }),
   concrete: () => new THREE.MeshLambertMaterial({ color: 0xffffff }),
+  // the asphalt texture is very dark — over-unity tint like the road ribbons
+  asphalt: () => new THREE.MeshLambertMaterial({ map: TEX_APRON, color: new THREE.Color(2.0, 2.05, 2.1) }),
 };
 
 export function createStationRenderer(scene) {
@@ -90,16 +112,32 @@ export function createStationRenderer(scene) {
     const label = makeLabel(`⛽ ${st.name}`);
     label.position.set(0, 9.5, 0);
     g.add(label);
+    // paved driveway: an asphalt ribbon from the lot front to the road
+    // centerline (world coords — added to the scene unrotated). The road
+    // ribbon (higher lift) hides the centerline overlap and the apron hides
+    // the lot-side seam; same constant-lift discipline as everything else,
+    // no per-piece jitter (doc/plan.md z-fighting doctrine).
+    const dx = st.anchorPt.x - st.x, dz = st.anchorPt.z - st.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const front = { x: st.x + (dx / d) * 6.4, z: st.z + (dz / d) * 6.4 };
+    const drive = new THREE.Mesh(
+      ribbonGeometry([front, { x: st.anchorPt.x, z: st.anchorPt.z }], 19, 0.06),
+      new THREE.MeshLambertMaterial({ map: TEX_DRIVE, side: THREE.DoubleSide }),
+    );
+    scene.add(drive);
     scene.add(g);
-    return g;
+    return { group: g, drive };
   }
 
   // add/remove to match the live registry
   function sync(stations) {
     const live = new Set(stations.map((s) => s.id));
-    for (const [id, g] of groups) {
+    for (const [id, r] of groups) {
       if (live.has(id)) continue;
-      scene.remove(g);
+      scene.remove(r.group);
+      scene.remove(r.drive);
+      r.drive.geometry.dispose();
+      r.drive.material.dispose();
       groups.delete(id);
     }
     for (const st of stations) {
@@ -108,7 +146,12 @@ export function createStationRenderer(scene) {
   }
 
   function clear() {
-    for (const [, g] of groups) scene.remove(g);
+    for (const [, r] of groups) {
+      scene.remove(r.group);
+      scene.remove(r.drive);
+      r.drive.geometry.dispose();
+      r.drive.material.dispose();
+    }
     groups.clear();
   }
 

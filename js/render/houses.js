@@ -459,8 +459,9 @@ export function createGasStation(seed) {
   const TRIM = 0xf1ece2;
   const ACCENT = pick([0xd64541, 0x2e7d4f, 0x3563a8], rng); // brand color
 
-  // apron slab (concrete forecourt)
-  parts.push(P('box', 'concrete', [0, 0.06, 0], [W, 0.12, L], { color: 0x8f8a80 }));
+  // apron slab — asphalt forecourt, matching the driveway ribbon and the
+  // road surface (stations.js gives the 'asphalt' mat the road texture)
+  parts.push(P('box', 'asphalt', [0, 0.06, 0], [W, 0.12, L]));
 
   // shop box at the back (z = −L/2 + 3.5), flat roof + band + door/windows
   const sw = 10, sl = 5.4, sh = 3.4;

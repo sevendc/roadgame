@@ -616,9 +616,18 @@ try {
         };
       }, fuelCarId);
       if (st.gone || st.stranded) break;
-      if (st.fuelStop && st.mode === 'parked' && !parked) {
+      if (st.fuelStop && (st.mode === 'refuel' || st.mode === 'parked') && !parked) {
         parked = true;
         check('low-fuel car parked at the station for its slot', true);
+        // close-up while the car sits at the pump (visual check of the open lot)
+        await page.evaluate((id) => {
+          const g = window.__game;
+          const car = g.fleet.byId.get(id);
+          g.controls.target.set(car.x, 2, car.z);
+          g.camera.position.set(car.x + 20, 14, car.z + 24);
+        }, fuelCarId);
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: 'test/shots/11b-pumping.png' });
       }
       if (parked && !st.fuelStop && st.fuel > 0.9) { refueled = true; }
       if (st.fee > 0) { feeSeen = true; }
@@ -633,8 +642,102 @@ try {
     check('the car refuelled at the station (tank full, stop released)',
       parked && refueled && finalFuel.fuel > 0.9);
     check('the refuel fee was credited (fuel income)', feeSeen && finalFuel.fee >= 10);
+
+    // select the station with the Select tool (owner request): the panel shows
+    // its service stats — customers served, money made, customers/hour
+    await page.click('#toolbar button[data-tool="select"]');
+    await page.evaluate(() => {
+      const g = window.__game;
+      const s = g.service.stations[0];
+      g.controls.target.set(s.x, 0, s.z);
+      g.camera.position.set(s.x + 30, 50, s.z + 50);
+    });
+    await page.waitForTimeout(300);
+    const scr3 = await page.evaluate(() => {
+      const s = window.__game.service.stations[0];
+      return window.__game.worldToScreen(s.x, s.z);
+    });
+    await page.mouse.click(scr3.x, scr3.y);
+    await page.waitForTimeout(300);
+    const stats = await page.evaluate(() => {
+      const g = window.__game;
+      const s = g.service.stations[0];
+      const panel = document.getElementById('inspector');
+      return {
+        selKind: g.inspector.selection?.kind ?? null,
+        visible: !!panel && !panel.hidden,
+        text: panel?.textContent ?? '',
+        served: s.served,
+        earned: s.earned,
+        allEarned: g.econ.fuelEarned,
+      };
+    });
+    check('the station is selectable (selection kind = station)', stats.selKind === 'station');
+    check('the station panel shows served / earned / rate stats',
+      stats.visible && stats.served >= 1 && stats.earned === stats.allEarned
+      && /customers served/i.test(stats.text) && /customers\/h/i.test(stats.text));
+    await page.evaluate(() => window.__game.inspector.clear());
+
+    // bulldoze the station (fuel.md F5): 30% refund; registry, anchor group,
+    // renderer (incl. the driveway ribbon) all clear. Re-aim the camera first —
+    // the pumping close-up moved it.
+    await page.evaluate(() => {
+      const g = window.__game;
+      const st = g.service.stations[0];
+      g.controls.target.set(st.x, 0, st.z);
+      g.camera.position.set(st.x + 40, 60, st.z + 60);
+    });
+    await page.click('#toolbar button[data-tool="bulldoze"]');
+    const scr2 = await page.evaluate(() => {
+      const st = window.__game.service.stations[0];
+      return window.__game.worldToScreen(st.x, st.z);
+    });
+    const before2 = await page.evaluate(() => ({
+      stations: window.__game.service.stations.length,
+      budget: window.__game.econ.budget,
+      name: window.__game.service.stations[0].name,
+      rendered: window.__game.stationRenderer.count,
+    }));
+    await page.mouse.click(scr2.x, scr2.y);
+    await page.waitForTimeout(400);
+    const dozed = await page.evaluate((name) => {
+      const g = window.__game;
+      return {
+        stations: g.service.stations.length,
+        budget: g.econ.budget,
+        anchorGone: !g.net.anchors.has(name),
+        rendered: g.stationRenderer.count,
+      };
+    }, before2.name);
+    check('station bulldozed (30% refund, registry + anchor + render cleared)',
+      dozed.stations === before2.stations - 1 && dozed.budget === before2.budget + 450
+      && dozed.anchorGone && dozed.rendered === before2.rendered - 1);
+    await page.screenshot({ path: 'test/shots/11c-dozed.png' });
+    await page.click('#toolbar button[data-tool="select"]');
   }
   await page.evaluate(() => window.__game.setTimeScale(1));
+
+  // 14. pause menu (owner request): pausing shows the menu with a single
+  //     Reset — wiping the autosave reloads into a brand-new city
+  await page.click('#timectl button[data-speed="0"]');
+  check('pausing shows the pause menu', await page.evaluate(() => {
+    const m = document.getElementById('pausemenu');
+    return !!m && !m.hidden;
+  }));
+  check('resume hides the pause menu', await (async () => {
+    await page.click('#timectl button[data-speed="1"]');
+    return page.evaluate(() => document.getElementById('pausemenu').hidden);
+  })());
+  await page.click('#timectl button[data-speed="0"]'); // pause again, then reset
+  await page.click('#resetbtn');
+  await page.waitForTimeout(4000); // full reload → fresh boot
+  const fresh = await page.evaluate(() => ({
+    restored: window.__game?.restored ?? null,
+    saved: !!localStorage.getItem('roadgame.save.v1'),
+    menuHidden: document.getElementById('pausemenu')?.hidden ?? true,
+  }));
+  check('reset clears the autosave and boots a fresh city',
+    fresh.restored === false && !fresh.saved && fresh.menuHidden);
 
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   check('no browser errors at end', errors.length === 0);

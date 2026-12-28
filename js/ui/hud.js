@@ -80,17 +80,24 @@ export function createHUD(onToolChange, onSpeedChange) {
     undoFn = undo;
     cancelFn = cancel;
   }
+  function setResetAction(fn) { resetFn = fn; }
 
   // --- simulation speed controls (pause / play / 4× fast-forward) -----------
   // Buttons live in the topbar; the active button tracks the current speed.
   // setSpeed is also called from the keyboard shortcut (Space toggles pause).
   let speed = 1;
   const timectl = document.getElementById('timectl');
+  // pause menu (minimal): visible while the sim is frozen; its single Reset
+  // action is registered by main.js — it needs save/boot access
+  const pauseMenu = document.getElementById('pausemenu');
+  let resetFn = null;
+  pauseMenu?.querySelector('#resetbtn')?.addEventListener('click', () => resetFn?.());
   function setSpeed(s) {
     speed = s;
     for (const btn of timectl.querySelectorAll('button[data-speed]')) {
       btn.classList.toggle('active', Number(btn.dataset.speed) === s);
     }
+    if (pauseMenu) pauseMenu.hidden = s !== 0;
     onSpeedChange?.(s);
   }
   timectl?.addEventListener('click', (e) => {
@@ -99,5 +106,5 @@ export function createHUD(onToolChange, onSpeedChange) {
     setSpeed(Number(btn.dataset.speed));
   });
 
-  return { update, toast, setTool, setBuildActions, setSpeed, get tool() { return tool; }, get speed() { return speed; } };
+  return { update, toast, setTool, setBuildActions, setResetAction, setSpeed, get tool() { return tool; }, get speed() { return speed; } };
 }

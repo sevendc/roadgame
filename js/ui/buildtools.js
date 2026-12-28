@@ -69,7 +69,7 @@ const MAX_BEND = 0.45;    // max bulge as a fraction of chord length
 const BEND_STEP = 6;      // meters of bulge per 100 px of scroll (≈ one wheel notch)
 const CLICK_PX = 8;       // screen-space threshold that separates a click from a drag
 
-export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange, onSelectClick = null, onStationClick = null }) {
+export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange, onSelectClick = null, onStationClick = null, onStationDoze = null }) {
   const raycaster = new THREE.Raycaster();
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const pointer = new THREE.Vector2();
@@ -188,6 +188,12 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       best = { d: dg, x: gx, z: gz };
     }
     return best ?? { d: Infinity, x: p.x, z: p.z };
+  }
+
+  // strict 10 m lattice point (the station tool: lots place on the grid,
+  // never free)
+  function gridSnap(p) {
+    return { x: Math.round(p.x / CELL) * CELL, z: Math.round(p.z / CELL) * CELL };
   }
 
   // constrain the free end to 45° direction steps and cell-multiple lengths
@@ -337,11 +343,12 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       return;
     }
     if (tool === 'fuelStation') {
-      // click-to-place: validation + charge + registry happen in main.js
+      // click-to-place: validation + charge + registry happen in main.js.
+      // Lots snap to the 10 m lattice — no free placement.
       endChain();
       stationPreview.visible = false;
       const p = groundPoint(e);
-      if (p && onStationClick) onStationClick(p);
+      if (p && onStationClick) onStationClick(gridSnap(p));
       return;
     }
     if (tool === 'bulldoze') { endChain(); doze(groundPoint(e)); return; }
@@ -387,10 +394,11 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     if (tool === 'fuelStation') {
       clearPreview();
       snapMarker.visible = false;
-      // ghost lot footprint, tinted by the live validation
-      const v = canPlaceStation(getState().net, p.x, p.z, getState().buildings());
+      // ghost lot footprint on the 10 m lattice, tinted by the live validation
+      const gp = gridSnap(p);
+      const v = canPlaceStation(getState().net, gp.x, gp.z, getState().buildings());
       stationPreview.material.color.setHex(v.ok ? 0x8ee6a1 : 0xff5a4f);
-      stationPreview.position.set(p.x, groundHeight(p.x, p.z) + 0.25, p.z);
+      stationPreview.position.set(gp.x, groundHeight(gp.x, gp.z) + 0.25, gp.z);
       stationPreview.visible = true;
       return;
     }
@@ -480,6 +488,9 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   }
 
   function doze(p) {
+    // a doze click on a station lot removes the station (main.js refunds +
+    // rebuilds) — the road under the lot is left alone
+    if (onStationDoze?.(p)) return;
     const { net, segMeshes } = getState();
     // pick the nearest segment within a reasonable grab distance
     let bestId = null, bestD = 8;

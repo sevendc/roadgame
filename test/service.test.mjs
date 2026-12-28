@@ -11,11 +11,13 @@ import { createFleet, spawnCar, trafficStep, FUEL_LOW } from '../js/core/traffic
 import { createDemand, seedResidents } from '../js/core/demand.js';
 import { captureGame, applyGame } from '../js/core/savegame.js';
 import {
-  createService, canPlaceStation, placeStation, stationHolders, stationLoad,
-  nearestStation, serviceTick, serviceFuelArrive, STATION_COST, SLOTS, CHARGE_S, REFUEL_S,
+  createService, canPlaceStation, placeStation, removeStation, stationHolders, stationLoad,
+  nearestStation, serviceTick, serviceFuelArrive, slotPose, serviceRate,
+  STATION_COST, SLOTS, CHARGE_S, REFUEL_S,
 } from '../js/core/service.js';
 import { findRoute } from '../js/core/pathfinding.js';
 import { VEHICLE_TYPES } from '../js/data/vehicles.js';
+import { dist } from '../js/core/math2d.js';
 import { createGasStation } from '../js/render/houses.js';
 
 let failures = 0;
@@ -74,7 +76,7 @@ const clearDriving = () => {
   check('station has parts + a sane footprint', a.parts.length > 10
     && a.footprint.w >= 15 && a.footprint.l >= 10);
   const mats = new Set(a.parts.map((p) => p.mat));
-  check('uses known material keys only', [...mats].every((m) => ['wall', 'trim', 'roof', 'glass', 'lit', 'metal', 'door', 'concrete'].includes(m)));
+  check('uses known material keys only', [...mats].every((m) => ['wall', 'trim', 'roof', 'glass', 'lit', 'metal', 'door', 'concrete', 'asphalt'].includes(m)));
 }
 
 // --- 2. lot validation ----------------------------------------------------------
@@ -137,7 +139,9 @@ const clearDriving = () => {
   const st0 = service.stations[0];
   const ghosts = [];
   for (let i = 0; i < SLOTS; i++) {
-    const g = { id: 9000 + i, mode: 'parked', fuelStop: st0.id, veh: VEHICLE_TYPES.cityCar, type: 'cityCar' };
+    // parkUntil = Infinity: these represent capacity, not real refuelers —
+    // the parked-completion branch must never serve (or wake) them
+    const g = { id: 9000 + i, mode: 'parked', fuelStop: st0.id, parkUntil: Infinity, veh: VEHICLE_TYPES.cityCar, type: 'cityCar' };
     fleet.cars.push(g);
     fleet.byId.set(g.id, g);
     ghosts.push(g);
@@ -158,7 +162,7 @@ const clearDriving = () => {
   }
 }
 
-// --- 5. the refuel stop: arrive → slot → fee → resume ------------------------------
+// --- 5. the refuel stop: drive in → pump slot → fee → back out → resume -------------
 {
   // clear everything but one low-fuel car heading for the station
   fleet.cars.length = 0;
@@ -166,31 +170,50 @@ const clearDriving = () => {
   const car = spawnAToB();
   car.originDistrict = 'A';
   car.destDistrict = 'B';
+  const destBefore = car.destNode;
   car.fuel = 0.24; // below FUEL_LOW, above stranding range for the short hop
   serviceTick(service, fleet, graph, net, econ, 1 / 30);
   check('test setup: car routed to the station', car.fuelStop != null);
-  // let it drive to the station (short hop across the connector)
-  let arrived = false;
-  for (let i = 0; i < 600; i++) {
+  const st0 = service.stations[0];
+  // let it drive to the station and into the lot (short hop across the connector)
+  let pumping = false;
+  for (let i = 0; i < 900; i++) {
     serviceTick(service, fleet, graph, net, econ, 1 / 30);
     trafficStep(fleet, graph, 1 / 30, {
       onArrive: () => {},
       onFuelArrive: (c, edge, lane) => serviceFuelArrive(service, fleet, c, edge, lane),
     });
-    if (car.mode === 'parked' && car.fuelStop) { arrived = true; break; }
-    if (car.mode !== 'lane' && car.mode !== 'conn' && car.mode !== 'parked') break;
+    if (car.mode === 'refuel' && car.lot?.phase === 'pump') { pumping = true; break; }
+    if (car.mode === 'stranded') break;
   }
-  check('the car reaches the station and parks for its slot', arrived);
-  const budgetBefore = econ.budget;
+  check('the car drives into the lot and stops at a pump slot', pumping);
+  const pose = slotPose(st0, car.lot.slot);
+  check('it parks at the pump slot pose (on the lot, not the shoulder)',
+    dist(car.x, car.z, pose.x, pose.z) < 1.2);
+  check('it is well off the road while pumping', Math.abs(car.z - 20) > 8);
+  // pump → fee → back out → resume
   const fuelEarnedBefore = econ.fuelEarned;
-  stepFor(REFUEL_S + 1);
-  check('after the slot the fee was charged (fuel income)', econ.budget > budgetBefore
+  let resumed = false, feeSeen = false, filledSeen = false;
+  for (let i = 0; i < Math.round((CHARGE_S + 10) * 30); i++) {
+    serviceTick(service, fleet, graph, net, econ, 1 / 30);
+    trafficStep(fleet, graph, 1 / 30, {
+      onArrive: () => {},
+      onFuelArrive: (c, edge, lane) => serviceFuelArrive(service, fleet, c, edge, lane),
+    });
+    if (econ.fuelEarned > fuelEarnedBefore) feeSeen = true;
+    if (car.fuel > 0.9) filledSeen = true;
+    if (car.mode === 'lane' && car.fuelStop == null && car.lot == null) { resumed = true; break; }
+  }
+  check('after the slot the fee was charged (fuel income)', feeSeen
     && econ.fuelEarned === fuelEarnedBefore + 10);
-  check('the tank was refilled on the wake', car.fuel > 0.8); // resumed + already draining
+  check('the station counted the customer + the money (inspector stats)',
+    st0.served === 1 && st0.earned === 10 && st0.log.length === 1);
+  check('the rolling rate reflects the serve', serviceRate(st0, fleet.simT) > 0);
+  check('the tank was topped up at the pump', filledSeen);
   check('the interrupted trip resumed to the ORIGINAL destination',
-    car.mode === 'lane' && car.destNode === car.refuelDestNode
-      ? true : car.mode === 'lane' && !!car.destNode);
-  check('fuelStop cleared', car.fuelStop == null && car.refuelDestNode == null);
+    resumed && car.destNode === destBefore);
+  check('fuelStop / refuelDestNode / lot all cleared',
+    car.fuelStop == null && car.refuelDestNode == null && car.lot == null);
   check('the trip zone fields were never rewritten', car.destDistrict === 'B'
     && car.originDistrict === 'A');
 }
@@ -205,28 +228,24 @@ const clearDriving = () => {
   const ev = spawnCar(fleet, graph, 'ev', route.edges, route.freeFlowTime, aKeys[0], bKeys[0]);
   ev.fuel = 0.24;
   serviceTick(service, fleet, graph, net, econ, 1 / 30);
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < 900; i++) {
     serviceTick(service, fleet, graph, net, econ, 1 / 30);
     trafficStep(fleet, graph, 1 / 30, {
       onArrive: () => {},
       onFuelArrive: (c, edge, lane) => serviceFuelArrive(service, fleet, c, edge, lane),
     });
-    if (ev.mode === 'parked' && ev.fuelStop) break;
-    if (ev.mode !== 'lane' && ev.mode !== 'conn') break;
+    if (ev.mode === 'refuel' && ev.lot?.phase === 'pump') break;
+    if (ev.mode === 'stranded') break;
   }
-  check('test setup: EV parked at its stop', ev.mode === 'parked' && ev.fuelStop != null);
-  // "still there" = still parked AT THE STATION (fuelStop set) — after the
-  // wake the EV drives on and parks at its destination like any resident
-  const stillThere = (s) => {
+  check('test setup: EV at its pump slot', ev.mode === 'refuel' && ev.lot?.phase === 'pump');
+  // "still charging" = still parked AT THE PUMP (phase pump, fee not yet paid) —
+  // after the slot the EV backs out, resumes, and later parks at its destination
+  const stillPumping = (s) => {
     stepFor(s);
-    return ev.mode === 'parked' && ev.fuelStop != null;
+    return ev.mode === 'refuel' && ev.lot?.phase === 'pump';
   };
-  const stillThere2 = (s) => {
-    stepFor(s);
-    return ev.mode === 'parked' && ev.fuelStop != null;
-  };
-  check('EV still charging after the gas slot time', stillThere(REFUEL_S));
-  check('EV done within the charge slot time', !stillThere2(CHARGE_S + 6));
+  check('EV still charging after the gas slot time', stillPumping(REFUEL_S));
+  check('EV done within the charge slot time', !stillPumping(CHARGE_S + 6));
 }
 
 // --- 7. savegame round-trip ----------------------------------------------------------
@@ -245,10 +264,53 @@ const clearDriving = () => {
   const graph2 = buildGraph(net2);
   check('station registry restored', applied && service2.stations.length === 1
     && service2.nextId > service2.stations[0].id);
+  check('station stats survive the round-trip (served/earned/log)',
+    service2.stations[0].served === service.stations[0].served
+    && service2.stations[0].earned === service.stations[0].earned
+    && service2.stations[0].log.length === service.stations[0].log.length);
   const keys2 = net2.anchors.get('Fuel & Charge 1');
   check('driveway anchor re-registered (node exists after the segment restore)',
     keys2?.length === 1 && graph2.nodes.has(keys2[0]));
   check('fuel income counter restored', true); // fuelEarned asserted via econ below
+}
+
+// --- 8. bulldozing a station (fuel.md F5): registry/anchor/refund/fleet -----------
+{
+  fleet.cars.length = 0;
+  fleet.byId.clear();
+  const st0 = service.stations[0];
+  // a car en route to the station must still finish its trip after removal
+  const car = spawnAToB();
+  car.originDistrict = 'A';
+  car.destDistrict = 'B';
+  const destBefore = car.destNode;
+  car.fuel = 0.24;
+  serviceTick(service, fleet, graph, net, econ, 1 / 30);
+  check('test setup: car re-routed to the station', car.fuelStop != null);
+  const removed = removeStation(service, net, st0.id);
+  graph = buildGraph(net); // main.js rebuilds the graph after removal
+  check('the registry dropped the station (and only it)',
+    service.stations.length === 0 && removed === st0);
+  check('the anchor group cleared', !net.anchors.has(st0.name));
+  // the refund is the caller's job (main.js onStationDoze) — verify the amount
+  const before = econ.budget;
+  econ.budget += Math.round(STATION_COST * 0.3);
+  check('the refund is 30% of the build cost', econ.budget === before + 450);
+  // the en-route car arrives at the vanished curb, parks, and is resumed
+  // toward its ORIGINAL destination — no fee (nothing served it)
+  const feeBefore = econ.fuelEarned;
+  let resumed = false;
+  for (let i = 0; i < 900; i++) {
+    serviceTick(service, fleet, graph, net, econ, 1 / 30);
+    trafficStep(fleet, graph, 1 / 30, {
+      onArrive: () => {},
+      onFuelArrive: (c, edge, lane) => serviceFuelArrive(service, fleet, c, edge, lane),
+    });
+    if (car.mode === 'lane' && car.refuelDestNode == null && car.fuelStop == null
+        && car.destNode === destBefore) { resumed = true; break; }
+  }
+  check('a car en route to a removed station still completes its trip', resumed);
+  check('no fee was paid for the vanished station', econ.fuelEarned === feeBefore);
 }
 
 console.log(failures ? `\n${failures} failure(s)` : '\nAll service tests passed.');

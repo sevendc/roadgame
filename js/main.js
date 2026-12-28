@@ -21,8 +21,8 @@ import { setFlatZones } from './core/terrain.js';
 import { mulberry32 } from './core/math2d.js';
 import { createFleet, trafficStep, repairFleet } from './core/traffic.js';
 import { createDemand, demandTick, seedResidents, refreshDemand } from './core/demand.js';
-import { createService, serviceTick, serviceFuelArrive, stationHolders, placeStation, canPlaceStation, STATION_COST } from './core/service.js';
-import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime, charge } from './core/economy.js';
+import { createService, serviceTick, serviceFuelArrive, stationHolders, placeStation, removeStation, stationAt, canPlaceStation, STATION_COST } from './core/service.js';
+import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime, charge, refund } from './core/economy.js';
 import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.js';
 
 // --- renderer / scene -------------------------------------------------------
@@ -141,6 +141,7 @@ composer.addPass(new SMAAPass(window.innerWidth * renderer.getPixelRatio(), wind
 // anyone opening that link reproduces the exact same city, roads, economy
 // and traffic. Debug helpers: __game.saveGame() / clearSave() / saveLink().
 function saveGame() {
+  if (resetting) return null; // reset in flight — don't re-write the save we just cleared
   const data = captureGame({ seed, districts, net, econ, fleet, dem, service });
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); }
   catch (e) { console.warn('autosave failed (storage quota?)', e); }
@@ -210,6 +211,16 @@ const hud = createHUD((tool) => {
   // building tools take over the left mouse button from the camera
   cam.setBuildMode(tool !== 'select' && tool !== 'bulldoze');
 }, (s) => { timeScale = s; });
+// Pause-menu Reset (the only menu entry for now): wipe the autosave and any
+// ?seed= / #s= pin, then reload into a brand-new city. `resetting` keeps the
+// beforeunload/visibilitychange autosave from resurrecting the old session
+// during the reload.
+let resetting = false;
+hud.setResetAction(() => {
+  resetting = true;
+  try { localStorage.removeItem(SAVE_KEY); } catch { /* storage unavailable */ }
+  location.href = location.origin + location.pathname; // drops ?seed= and #s=
+});
 // Space toggles pause/play (the camera's keyboard set doesn't use it)
 window.addEventListener('keydown', (e) => {
   if (e.code !== 'Space' || e.repeat) return;
@@ -268,9 +279,23 @@ const state = {
       if (!v.ok) { hud.toast(v.reason); return; }
       if (!charge(econ, STATION_COST)) { hud.toast('Not enough budget'); return; }
       const st = placeStation(service, net, p.x, p.z, v.anchorPt);
+      st.bornT = fleet.simT; // service-rate window starts at placement
       rebuildNetwork();
       stationRenderer.sync(service.stations);
       hud.toast(`${st.name} built — drivers can refuel here ($${STATION_COST})`, false);
+    },
+    // a bulldoze click on a station lot removes it (fuel.md F5, 30% refund);
+    // returning true tells the tool the lot — not the road — was dozed
+    onStationDoze: (p) => {
+      const st = stationAt(service, p.x, p.z);
+      if (!st) return false;
+      removeStation(service, net, st.id);
+      const back = Math.round(STATION_COST * 0.3);
+      refund(econ, back);
+      rebuildNetwork();
+      stationRenderer.sync(service.stations);
+      hud.toast(`${st.name} demolished — $${back} refunded`, false);
+      return true;
     },
     onChange: () => {
       rebuildNetwork();
@@ -387,6 +412,11 @@ function stepSim(dt) {
     // a car arriving at its refuel stop parks there instead of paying a fare
     onFuelArrive: (car, edge, lane) => { serviceFuelArrive(service, fleet, car, edge, lane); },
     onBlocked: () => {},
+    // stranded-car recovery mode (fuel.md F1/F2): full trickle-charge fail-safe
+    // while NO station exists; once one does, a stranded car charges only a
+    // limp margin (FUEL_LIMP) and drives to a pump instead. Towing (fuel.md F3)
+    // will pass false for cars with a tow already en route.
+    fuelRegen: service.stations.length ? 'limp' : true,
   });
 }
 

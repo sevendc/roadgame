@@ -5,32 +5,39 @@
 //     land, clear of buildings); placeStation registers the station and
 //     splits the adjacent road at the driveway point via the normal
 //     ensureAnchors path — no new lane-graph concepts, cars just route to
-//     that node and refuel on the adjacent shoulder.
+//     that node.
 //   - Refueling: a driving car below FUEL_LOW with no fuel stop yet re-routes
 //     to the nearest station with a free slot (serviceTick, ~2 s per-car
-//     cadence); on arrival it parks on the shoulder (traffic.js parkCar) and
-//     occupies the pump for REFUEL_S (gas) / CHARGE_S (EV) seconds; then it
-//     pays the flat fee, tops the tank to full, and resumes the INTERRUPTED
-//     trip (zone fields preserved — it's the same trip, just slower).
+//     cadence). On arrival the car LEAVES the lane and drives into the lot
+//     along a short tweened driveway path to a pump slot beside one of the
+//     two pump islands (mode 'refuel', owned end-to-end by the service tick);
+//     the slot timer (REFUEL_S gas / CHARGE_S EV) starts when it reaches the
+//     pump. Then it pays the flat fee, tops the tank to full, backs out along
+//     the same path, and resumes the INTERRUPTED trip (zone fields preserved
+//     — it's the same trip, just slower).
 //   - Fees flow through economy.earn as kind 'fuel' income.
 //
-// Capacity is soft (SLOTS concurrent refuels): the reroute only targets
-// stations under capacity, and an arriving car over capacity is queued on
-// the shoulder — its parkUntil is pushed until the load drains.
+// Capacity is soft (SLOTS = 3: two pumps + the center-aisle waiting spot):
+// the reroute only targets stations under capacity, and a car that races for
+// the last pump falls back to the roadside shoulder (traffic.js parkCar) and
+// is served there instead.
 
 import { ensureAnchors } from './roadgraph.js';
 import { findRoute } from './pathfinding.js';
-import { projectPointPath, pathLength, dist, clamp, samplePath } from './math2d.js';
+import {
+  projectPointPath, pathCum, pathLength, samplePath, smoothPath, dist, clamp,
+} from './math2d.js';
 import { isWater, height } from './terrain.js';
-import { parkCar, FUEL_LOW } from './traffic.js';
+import { parkCar, releaseCrossing, FUEL_LOW } from './traffic.js';
 import { earn } from './economy.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 
 export const STATION_COST = 1500;
-export const SLOTS = 3;        // concurrent refuels per station (soft capacity)
+export const SLOTS = 3;        // concurrent refuelers per station (soft capacity)
 export const REFUEL_S = 8;     // gas slot time (s of sim)
 export const CHARGE_S = 16;    // EV slot time — charging is slower (fuel.md §3)
 export const FRONTAGE_MAX = 22; // max lot-center → road-centerline distance (m)
+export const LOT_SPEED = 3.5;  // crawl speed (m/s) on the driveway/lot
 
 // flat refuel fees per vehicle type (fuel.md §5 starting values, tune in F5)
 export const REFUEL_FEE = {
@@ -44,6 +51,50 @@ export function createService(rng = Math.random) {
 // lot half-extents for the obstacle check (the 19 × 14 m lot + margin)
 const FOOT_EX = 10.5;
 const FOOT_EZ = 8.5;
+
+// --- lot geometry -------------------------------------------------------------
+
+// Pump-slot poses in the lot's LOCAL frame (+z points at the street anchor,
+// +x along it — the same frame stations.js builds with rotation.y). The pump
+// islands sit at local x = ±3, z −0.3..4.3; a refueling car parks beside one
+// with its nose toward the shop. Slot 2 is the center-aisle waiting spot for
+// the rare race for the last pump.
+const LOT_PUMPS = [{ x: -5.2, z: 3.6 }, { x: 5.2, z: 3.6 }];
+const LOT_WAIT = { x: 0, z: 6.4 };
+
+// local axes of a station's lot in world space (derived from the driveway
+// anchor — matches stations.js `rotation.y = atan2(dx, dz)`)
+function lotBasis(st) {
+  const dx = st.anchorPt.x - st.x, dz = st.anchorPt.z - st.z;
+  const d = Math.hypot(dx, dz) || 1;
+  const zx = dx / d, zz = dz / d;        // local +z in world (toward the street)
+  return { xx: zz, xz: -zx, zx, zz };    // local +x in world
+}
+
+// world pose of slot i (0/1 = pump islands, 2 = center-aisle waiting spot)
+export function slotPose(st, i) {
+  const b = lotBasis(st);
+  const l = i < 2 ? LOT_PUMPS[i] : LOT_WAIT;
+  return {
+    x: st.x + l.x * b.xx + l.z * b.zx,
+    z: st.z + l.x * b.xz + l.z * b.zz,
+    hx: -b.zx, hz: -b.zz, // noses into the lot (facing the shop)
+  };
+}
+
+// lowest slot index not physically taken by a car already on the lot (-1 if
+// all three are). En-route cars don't hold a slot yet — only lot cars do.
+function pickSlot(st, fleet, except) {
+  const taken = new Set();
+  for (const c of fleet.cars) {
+    if (c === except || c.mode !== 'refuel' || c.lot?.stId !== st.id) continue;
+    taken.add(c.lot.slot);
+  }
+  for (let i = 0; i < SLOTS; i++) if (!taken.has(i)) return i;
+  return -1;
+}
+
+// --- placement ------------------------------------------------------------------
 
 // Validate a station lot at (x, z): buildable land, clear of buildings, and
 // within reach of a road stretch whose centerline the driveway can split.
@@ -95,6 +146,11 @@ export function placeStation(state, net, x, z, anchorPt) {
     x, z,
     anchorPt: { x: anchorPt.x, z: anchorPt.z },
     costPaid: STATION_COST,
+    // service stats (inspector): main.js stamps bornT = fleet.simT on placement
+    served: 0,
+    earned: 0,
+    bornT: 0,
+    log: [], // served-at timestamps — feeds the rolling "customers / hour"
   };
   state.stations.push(st);
   ensureAnchors(net, [{ name, anchors: [{ x: anchorPt.x, z: anchorPt.z }] }]);
@@ -106,12 +162,49 @@ export function stationHolders(state) {
   return state.stations.map((st) => ({ name: st.name, anchors: [st.anchorPt] }));
 }
 
+// the station whose lot rect contains (x, z), if any — used by the bulldoze
+// tool (a doze click on the lot removes the station, not the road under it)
+export function stationAt(state, x, z) {
+  for (const st of state.stations) {
+    const b = lotBasis(st);
+    const dx = x - st.x, dz = z - st.z;
+    const lx = dx * b.xx + dz * b.xz; // world → lot-local (inverse of slotPose)
+    const lz = dx * b.zx + dz * b.zz;
+    if (Math.abs(lx) <= FOOT_EX && Math.abs(lz) <= FOOT_EZ) return st;
+  }
+  return null;
+}
+
+// Bulldoze a station (fuel.md F5): drop it from the registry and clear the
+// anchor group; the caller refunds and rebuilds the graph/renderer. The
+// driveway split segments stay in the net — the node turns into a plain
+// pass-through (2-arm) node with no stop lines. Cars already ON the lot
+// finish their back-out tween and resume (no fee — the station is gone);
+// cars still en route arrive at the empty curb and are resumed by the
+// service tick without a fee or a refill.
+export function removeStation(state, net, id) {
+  const st = state.stations.find((s) => s.id === id);
+  if (!st) return null;
+  state.stations = state.stations.filter((s) => s.id !== id);
+  net.anchors.delete(st.name);
+  return st;
+}
+
 // concurrent refuelers at a station (derived from the live fleet — no counter
 // to keep in sync)
 export function stationLoad(state, st, fleet) {
   let n = 0;
   for (const c of fleet.cars) if (c.fuelStop === st.id) n++;
   return n;
+}
+
+// rolling service rate for the inspector: customers served in the last
+// 10 sim-minutes, expressed per hour (0 until the first customer)
+export function serviceRate(st, simT) {
+  const WINDOW = 600;
+  let recent = 0;
+  for (const t of st.log) if (simT - t < WINDOW) recent++;
+  return (recent * 3600) / WINDOW;
 }
 
 // Nearest station with a free slot that is REACHABLE from the car (routing
@@ -147,15 +240,107 @@ export function insertFuelStop(car, st, anchorKey, stopRoute) {
   car.edgeIdx = 0;
 }
 
-// A car arrived at its fuel stop: park it on the shoulder (traffic.js
-// parkCar — same spot geometry as a resting resident) and start the slot
-// timer. The service tick owns the rest; parkedPhase skips fuelStop cars.
+// --- the refuel stop ------------------------------------------------------------
+
+// A car arrived at its fuel stop: leave the lane and drive into the lot
+// (mode 'refuel', a short tweened path road → lot front → pump slot). The
+// service tick owns the car from here on; the slot timer starts at the pump.
 export function serviceFuelArrive(state, fleet, car, edge, lane) {
+  void lane;
   const st = state.stations.find((s) => s.id === car.fuelStop);
-  const slot = car.type === 'ev' ? CHARGE_S : REFUEL_S;
-  parkCar(fleet, car, edge, lane);
-  car.parkUntil = fleet.simT + slot;
-  if (!st) car.fuelStop = null; // station vanished — resume without a fee
+  if (!st) {
+    // station vanished — park like any arrival, resume without a fee
+    parkCar(fleet, car, edge, graph_lanes(edge));
+    car.fuelStop = null;
+    return;
+  }
+  const slot = pickSlot(st, fleet, car);
+  if (slot < 0) {
+    // raced for the last pump — wait on the shoulder, served there shortly
+    parkCar(fleet, car, edge, graph_lanes(edge));
+    car.parkUntil = fleet.simT + 2;
+    return;
+  }
+  const b = lotBasis(st);
+  const pose = slotPose(st, slot);
+  const slotL = slot < 2 ? LOT_PUMPS[slot] : LOT_WAIT;
+  // lot-front entry lane for this slot: between the curb and the slot, but
+  // never inside the lot deeper than the apron's front strip
+  const dRoad = dist(st.x, st.anchorPt.x, st.z, st.anchorPt.z);
+  const entryZ = clamp(dRoad - 1.5, slotL.z + 2.6, 9);
+  const entry = {
+    x: st.x + slotL.x * b.xx + entryZ * b.zx,
+    z: st.z + slotL.x * b.xz + entryZ * b.zz,
+  };
+  const pts = smoothPath([{ x: car.x, z: car.z }, entry, { x: pose.x, z: pose.z }], 3.5);
+  const cum = pathCum(pts);
+  car.mode = 'refuel';
+  car.lot = {
+    stId: st.id, slot, phase: 'in',
+    pts, cum, len: cum[cum.length - 1], s: 0,
+    slotT: car.type === 'ev' ? CHARGE_S : REFUEL_S,
+  };
+  car.parkEdgeId = edge.id; // repairFleet spot check while the car is off-lane
+  car.parkNode = edge.to;
+  car.parkUntil = 0;
+  car.v = 0;
+  car.container = null;
+  car.stuckT = 0;
+  releaseCrossing(car);
+}
+
+// the arrival lane for parkCar fallbacks (service.js never touches lanes
+// beyond lane 0 — same assumption as resumeRoute)
+function graph_lanes(edge) { return edge.lanes[0]; }
+
+// Advance a lot car one service tick: drive in → pump (slot timer) → pay →
+// back out → re-enter traffic. Returns nothing; all state is on car.lot.
+function advanceLot(state, fleet, graph, econ, car, dt) {
+  const lot = car.lot;
+  if (!lot) { // malformed state (shouldn't happen) — fall back to a park
+    car.mode = 'parked';
+    car.parkUntil = fleet.simT + 2;
+    return;
+  }
+  if (lot.phase === 'pump') {
+    if (fleet.simT < car.parkUntil) return;
+    const st = state.stations.find((s) => s.id === lot.stId);
+    if (st) {
+      const fee = earnFee(econ, car.type);
+      st.served++;
+      st.earned += fee;
+      st.log.push(fleet.simT);
+      car.fuel = 1;
+    }
+    car.fuelStop = null; // the pump is free again (fee already counted)
+    lot.phase = 'out';
+    return;
+  }
+  if (lot.phase === 'out' && lot.s <= 0) {
+    if (fleet.simT < (lot.retryT ?? 0)) return;
+    const dest = car.refuelDestNode ?? car.destNode;
+    if (resumeRoute(fleet, graph, car, dest)) {
+      car.refuelDestNode = null;
+      car.lot = null;
+    } else {
+      lot.retryT = fleet.simT + 2; // spot busy / road gone — retry at the curb
+    }
+    return;
+  }
+  lot.s = clamp(lot.s + LOT_SPEED * dt * (lot.phase === 'in' ? 1 : -1), 0, lot.len);
+  const r = samplePath(lot.pts, lot.cum, lot.s);
+  car.x = r.x; car.z = r.z;
+  car.hx = r.tx; car.hz = r.tz; // 'out' keeps facing the lot — reads as backing out
+  car.v = LOT_SPEED;
+  if (lot.phase === 'in' && lot.s >= lot.len) {
+    const st = state.stations.find((s) => s.id === lot.stId);
+    const pose = st ? slotPose(st, lot.slot) : { x: car.x, z: car.z, hx: car.hx, hz: car.hz };
+    car.x = pose.x; car.z = pose.z;
+    car.hx = pose.hx; car.hz = pose.hz;
+    car.v = 0;
+    lot.phase = 'pump';
+    car.parkUntil = fleet.simT + lot.slotT; // the slot timer starts at the pump
+  }
 }
 
 // Continue an interrupted trip from the roadside shoulder (mirrors demand.js
@@ -200,19 +385,28 @@ function resumeRoute(fleet, graph, car, toKey) {
   return true;
 }
 
-// The service tick (~every frame, cheap): refuel completions + the low-fuel
-// reroute scan (throttled to ~2 s per car). Call after demandTick, before
-// trafficStep — a re-routed car drives on its new leg in the same step.
+// The service tick (~every frame, cheap): lot cars, shoulder-served
+// completions, and the low-fuel reroute scan (throttled to ~2 s per car).
+// Call after demandTick, before trafficStep — a re-routed car drives its new
+// leg in the same step.
 export function serviceTick(state, fleet, graph, net, econ, dt) {
-  void dt;
-  // 1. refuel completions: slot time over → pay the fee, fill the tank,
+  // 1. lot cars (mode 'refuel'): the service tick owns them end to end
+  for (const car of fleet.cars) {
+    if (car.mode === 'refuel') advanceLot(state, fleet, graph, econ, car, dt);
+  }
+  // 2. shoulder-served completions: a refueler whose slot ran out, or a car
+  //    that arrived at a VANISHED station (fuelStop already cleared) — pay
+  //    the fee where a station actually served the car, fill the tank, and
   //    continue the interrupted trip
   for (const car of fleet.cars) {
-    if (car.mode !== 'parked' || !car.fuelStop) continue;
+    if (car.mode !== 'parked' || (!car.fuelStop && !car.refuelDestNode)) continue;
     if (fleet.simT < car.parkUntil) continue;
     const st = state.stations.find((s) => s.id === car.fuelStop);
     if (st) {
-      earnFee(econ, car.type);
+      const fee = earnFee(econ, car.type);
+      st.served++;
+      st.earned += fee;
+      st.log.push(fleet.simT);
       car.fuel = 1;
     }
     const destNode = car.refuelDestNode ?? car.destNode;
@@ -227,7 +421,7 @@ export function serviceTick(state, fleet, graph, net, econ, dt) {
       car.fuel = st ? car.fuel : 1;
     }
   }
-  // 2. low-fuel reroute: below the threshold, head for the nearest reachable
+  // 3. low-fuel reroute: below the threshold, head for the nearest reachable
   //    station with a free slot
   for (const car of fleet.cars) {
     if (car.mode !== 'lane' || car.fuelStop || car.refuelDestNode) continue;
@@ -240,7 +434,9 @@ export function serviceTick(state, fleet, graph, net, econ, dt) {
   }
 }
 
-// fees flow through economy.earn as kind 'fuel' income
+// fees flow through economy.earn as kind 'fuel' income; returns the amount
 function earnFee(econ, typeKey) {
-  earn(econ, REFUEL_FEE[typeKey] ?? 10, 'fuel');
+  const amt = REFUEL_FEE[typeKey] ?? 10;
+  earn(econ, amt, 'fuel');
+  return amt;
 }

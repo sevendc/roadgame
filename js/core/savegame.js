@@ -50,7 +50,7 @@ export function captureGame({ seed, districts, net, econ, fleet, dem, service = 
     // player-placed Fuel & Charge stations (fuel.md F2): id/name/lot position
     // + the driveway anchor point, so applyGame can re-register the anchors
     stations: service
-      ? service.stations.map((s) => ({ id: s.id, name: s.name, kind: s.kind, x: s.x, z: s.z, anchorPt: s.anchorPt, costPaid: s.costPaid }))
+      ? service.stations.map((s) => ({ id: s.id, name: s.name, kind: s.kind, x: s.x, z: s.z, anchorPt: s.anchorPt, costPaid: s.costPaid, served: s.served ?? 0, earned: s.earned ?? 0, bornT: s.bornT ?? 0, log: s.log ?? [] }))
       : [],
     econ: {
       budget: econ.budget, spent: econ.spent, earned: econ.earned,
@@ -123,6 +123,8 @@ export function applyGame(save, { districts, net, graph, econ, fleet, dem, servi
       id: s.id, name: s.name, kind: s.kind ?? 'fuel',
       x: s.x, z: s.z, anchorPt: { x: s.anchorPt.x, z: s.anchorPt.z },
       costPaid: s.costPaid ?? STATION_COST,
+      served: s.served ?? 0, earned: s.earned ?? 0,
+      bornT: s.bornT ?? 0, log: s.log ?? [],
     }));
     service.nextId = Math.max(service.nextId, ...service.stations.map((s) => s.id + 1));
   }

@@ -6,7 +6,7 @@
 import { createNetwork, buildFromLines, ensureAnchors, buildGraph, addSegment } from '../js/core/roadgraph.js';
 import { createDistricts } from '../js/core/districts.js';
 import { createEconomy } from '../js/core/economy.js';
-import { createFleet, spawnCar, trafficStep, FUEL_LOW, FUEL_REGEN_S } from '../js/core/traffic.js';
+import { createFleet, spawnCar, trafficStep, FUEL_LOW, FUEL_REGEN_S, FUEL_LIMP } from '../js/core/traffic.js';
 import { createDemand, seedResidents } from '../js/core/demand.js';
 import { captureGame, applyGame } from '../js/core/savegame.js';
 import { findRoute } from '../js/core/pathfinding.js';
@@ -181,6 +181,29 @@ const clearDriving = () => {
     trafficStep(fleet, graph, 1 / 30, { onArrive: () => {}, fuelRegen: false });
   }
   check('hooks.fuelRegen === false keeps the car stranded (F2 gate)', car2.mode === 'stranded' && car2.fuel === f2);
+}
+
+// --- 5b. the limp regen (fuel.md F2): with stations on the map, a stranded
+// car charges only a small margin — just enough to reach a pump — and wakes
+// long before the full-tank trickle would ------------------------------------
+{
+  reset();
+  const car = spawnAToB();
+  car.fuel = 0;
+  trafficStep(fleet, graph, 1 / 30, { onArrive: () => {}, fuelRegen: 'limp' });
+  check('test setup: car stranded with limp regen', car.mode === 'stranded');
+  const t0 = fleet.simT;
+  let woke = false, wokeFuel = 0;
+  while (fleet.simT - t0 < FUEL_REGEN_S) {
+    trafficStep(fleet, graph, 1 / 30, { onArrive: () => {}, fuelRegen: 'limp' });
+    if (car.mode === 'lane') { woke = true; wokeFuel = car.fuel; break; }
+  }
+  check('the limp regen wakes the car long before a full charge', woke);
+  check('the wake leaves only a limp margin in the tank',
+    wokeFuel > 0.05 && wokeFuel <= FUEL_LIMP + 0.02);
+  check('the limp wake preserves the interrupted trip (reroute fuel for it)',
+    car.destNode != null && car.route.length > 0
+    && graph.edges.get(car.route[car.route.length - 1])?.to === car.destNode);
 }
 
 // --- 6. savegame round-trip of the fuel state ----------------------------------------

@@ -13,6 +13,7 @@ import { roadSurfaceY } from '../render/citymesh.js';
 import { routePts } from '../render/routepath.js';
 import { createRouteOverlay } from '../render/routemesh.js';
 import { groundHeight } from '../core/terrain.js';
+import { stationLoad, serviceRate, SLOTS } from '../core/service.js';
 
 const ACCENT = 0x35e0ff;
 const PANEL_HZ = 10;      // panel DOM refresh (per second)
@@ -31,7 +32,7 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
   scene.add(ring);
 
   // --- selection state ---------------------------------------------------------
-  // { kind: 'car', id } | { kind: 'waiting', entry } | null
+  // { kind: 'car', id } | { kind: 'waiting', entry } | { kind: 'station', id } | null
   let sel = null;
   let following = false;
   let panelT = 0;
@@ -44,6 +45,11 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
       const car = st.fleet.byId.get(sel.id);
       if (!car) { clear(false); return null; }
       return car;
+    }
+    if (sel.kind === 'station') {
+      const station = st.service.stations.find((s) => s.id === sel.id);
+      if (!station) { clear(false); return null; } // bulldozed
+      return station;
     }
     if (!st.dem.waiting.includes(sel.entry)) { clear(false); return null; }
     return sel.entry;
@@ -92,6 +98,20 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
     };
     for (const car of st.fleet.cars) consider(car.x, car.z, { kind: 'car', id: car.id });
     for (const w of st.dem.waiting) if (w.vis) consider(w.vis.x, w.vis.z, { kind: 'waiting', entry: w });
+    // stations last (cars win a contest at the same pixel distance): a bigger
+    // grab sphere since the lot is large — a click anywhere near the pumps
+    // selects the station
+    for (const s of st.service.stations) {
+      v.set(s.x, 0, s.z);
+      const d3 = camera.position.distanceTo(v);
+      if (d3 < 1) continue;
+      const grab = Math.min(Math.max((9 * halfH) / (d3 * tanF), 14), 120);
+      v.project(camera);
+      const sx = (v.x * 0.5 + 0.5) * rect.width;
+      const sy = (-v.y * 0.5 + 0.5) * rect.height;
+      const d = Math.hypot(sx - px, sy - py);
+      if (d <= grab && d < bestD) { bestD = d; best = { kind: 'station', id: s.id }; }
+    }
     if (best) select(best);
     else clear();
   }
@@ -160,6 +180,20 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
   function refreshPanel(obj) {
     if (!obj) return;
     const st = getState();
+    followBtn.style.display = ''; // the station branch hides it (no follow)
+    if (sel.kind === 'station') {
+      followBtn.style.display = 'none';
+      const s = obj;
+      const load = stationLoad(st.service, s, st.fleet);
+      const rate = serviceRate(s, st.fleet.simT);
+      plateEl.textContent = `⛽ ${s.name}`;
+      typeEl.innerHTML = 'Fuel &amp; Charge station';
+      stateEl.textContent = `Customers served: ${s.served} · money made: $${s.earned}`;
+      fuelEl.textContent = `Rate: ${rate.toFixed(1)} customers/h · pumps busy: ${load}/${SLOTS}`;
+      routeEl.textContent = `Open for ${fmtTime(st.fleet.simT - (s.bornT || st.fleet.simT))}`;
+      tripEl.textContent = '';
+      return;
+    }
     if (sel.kind === 'waiting') {
       const w = obj;
       plateEl.textContent = 'WANTS IN';
@@ -179,9 +213,9 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
       const edge = st.graph.edges.get(car.edgeId);
       const limit = edge ? Math.round(edge.speed * 3.6) : null;
       stateEl.textContent = `Driving · ${Math.round(car.v * 3.6)}${limit ? ` / ${limit}` : ''} km/h`;
-    } else if (car.mode === 'parked' && car.fuelStop) {
+    } else if (car.mode === 'refuel') {
       const station = st.service.stations.find((s) => s.id === car.fuelStop);
-      stateEl.textContent = station ? `Refueling at ${station.name}` : 'Refueling';
+      stateEl.textContent = station ? `Refueling at ${station.name}` : 'Leaving the station';
     } else if (car.mode === 'parked') {
       stateEl.textContent = `Parked in ${car.destDistrict ?? '—'}`;
     } else if (car.mode === 'stranded') {
@@ -209,10 +243,12 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
     if (!obj) return;
     const st = getState();
 
-    // ring follows the car (rides just above the road ribbon)
+    // ring follows the car (rides just above the road ribbon); for a station
+    // it sits at the lot center, scaled up to the lot size
     const isCar = sel.kind === 'car';
-    const x = isCar ? obj.x : obj.vis.x;
-    const z = isCar ? obj.z : obj.vis.z;
+    const x = isCar ? obj.x : (sel.kind === 'station' ? obj.x : obj.vis.x);
+    const z = isCar ? obj.z : (sel.kind === 'station' ? obj.z : obj.vis.z);
+    ring.scale.setScalar(sel.kind === 'station' ? 3.2 : 1);
     ring.position.set(x, groundHeight(x, z) + 0.34, z);
     ring.visible = true;
 
@@ -225,7 +261,7 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
           roadSurfaceY(px, pz, -tz, tx, 7));
         overlay.set(pts);
       } else if (!isCar || obj.mode !== 'conn') {
-        overlay.set(null); // parked / waiting: no route to draw
+        overlay.set(null); // parked / waiting / station: no route to draw
       }
     }
 

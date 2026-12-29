@@ -162,6 +162,25 @@ export function stationHolders(state) {
   return state.stations.map((st) => ({ name: st.name, anchors: [st.anchorPt] }));
 }
 
+// Does a station's (oriented) lot footprint intersect an axis-aligned rect?
+// Used by the growth engine so districts never annex/build over a station.
+// Separating-axis test between the rotated lot rect (half extents FOOT_EX /
+// FOOT_EZ around the lot centre) and the world-aligned rect.
+export function stationOverlapsRect(st, rect) {
+  if (!st || !rect) return false;
+  const b = lotBasis(st);
+  const cx = (rect.minX + rect.maxX) / 2, cz = (rect.minZ + rect.maxZ) / 2;
+  const hx = (rect.maxX - rect.minX) / 2, hz = (rect.maxZ - rect.minZ) / 2;
+  const dx = cx - st.x, dz = cz - st.z;
+  const { xx, xz, zx, zz } = b;
+  // lot local x axis, lot local z axis, world x axis, world z axis
+  if (Math.abs(dx * xx + dz * xz) > FOOT_EX + hx * Math.abs(xx) + hz * Math.abs(xz)) return false;
+  if (Math.abs(dx * zx + dz * zz) > FOOT_EZ + hx * Math.abs(zx) + hz * Math.abs(zz)) return false;
+  if (Math.abs(dx) > hx + FOOT_EX * Math.abs(xx) + FOOT_EZ * Math.abs(zx)) return false;
+  if (Math.abs(dz) > hz + FOOT_EX * Math.abs(xz) + FOOT_EZ * Math.abs(zz)) return false;
+  return true;
+}
+
 // the station whose lot rect contains (x, z), if any — used by the bulldoze
 // tool (a doze click on the lot removes the station, not the road under it)
 export function stationAt(state, x, z) {

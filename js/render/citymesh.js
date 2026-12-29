@@ -6,8 +6,9 @@ import * as THREE from 'three';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 import { pathCum, samplePath, mulberry32 } from '../core/math2d.js';
 import { height as heightField, groundHeight, setGroundGrid, isWater, waterLevel } from '../core/terrain.js';
+import { cellRect, parseCell } from '../core/districts.js';
 import { createWater } from './water.js';
-import { createBuilding } from './houses.js';
+import { layoutDistrictBuildings } from './buildingLayout.js';
 
 // everything that sits ON the terrain samples the ground mesh's surface
 const terrainH = groundHeight;
@@ -80,32 +81,45 @@ export function createCityScene(scene, districts) {
   const zoneParts = [];
   function buildZones(ds) {
     for (const d of ds.list) {
-      const w = d.rect.maxX - d.rect.minX, h = d.rect.maxZ - d.rect.minZ;
-      const zoneCx = (d.rect.minX + d.rect.maxX) / 2;
-      const zoneCz = (d.rect.minZ + d.rect.maxZ) / 2;
-      const geo = new THREE.PlaneGeometry(w, h, 16, 16);
-      geo.rotateX(-Math.PI / 2);
-      const p = geo.attributes.position;
-      for (let i = 0; i < p.count; i++) {
-        p.setY(i, groundHeight(p.getX(i) + zoneCx, p.getZ(i) + zoneCz) + 0.08);
+      // translucent zone patches follow the OWNED cells only (a multi-cell
+      // district's bbox may contain unowned cells — those must stay grass, not
+      // read as an empty lot)
+      const zones = [];
+      const zoneMat = new THREE.MeshLambertMaterial({
+        color: d.color, transparent: true, opacity: 0.3, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide,
+      });
+      let cx = 0, cz = 0;
+      const cells = [...d.cells].map(parseCell);
+      for (const { i, j } of cells) {
+        const cr = cellRect(i, j);
+        const zx = (cr.minX + cr.maxX) / 2, zz = (cr.minZ + cr.maxZ) / 2;
+        cx += zx; cz += zz;
+        const geo = new THREE.PlaneGeometry(cr.maxX - cr.minX, cr.maxZ - cr.minZ, 8, 8);
+        geo.rotateX(-Math.PI / 2);
+        const p = geo.attributes.position;
+        for (let k = 0; k < p.count; k++) {
+          p.setY(k, groundHeight(p.getX(k) + zx, p.getZ(k) + zz) + 0.08);
+        }
+        geo.computeVertexNormals();
+        const zone = new THREE.Mesh(geo, zoneMat);
+        zone.position.set(zx, 0, zz);
+        scene.add(zone);
+        zones.push(zone);
       }
-      geo.computeVertexNormals();
-      const zone = new THREE.Mesh(
-        geo,
-        new THREE.MeshLambertMaterial({ color: d.color, transparent: true, opacity: 0.3, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide })
-      );
-      zone.position.set(zoneCx, 0, zoneCz);
-      scene.add(zone);
-
+      // label centre = centroid of the owned cells (equals the bbox centre for
+      // rectangular districts, stays inside the district for L-shapes)
+      const labelCx = cells.length ? cx / cells.length : (d.rect.minX + d.rect.maxX) / 2;
+      const labelCz = cells.length ? cz / cells.length : (d.rect.minZ + d.rect.maxZ) / 2;
       const label = makeDistrictLabel(d.name);
       // floating billboard over the district centre, clear of the tallest
       // buildings (mid-air, not hugging the edge at ground level)
-      const labelY = groundHeight(zoneCx, zoneCz) + 26;
-      label.sprite.position.set(zoneCx, labelY, zoneCz);
+      const labelY = groundHeight(labelCx, labelCz) + 26;
+      label.sprite.position.set(labelCx, labelY, labelCz);
       scene.add(label.sprite);
       drawLabelBar(label.ctx, growthPct(d));
       label.tex.needsUpdate = true;
-      zoneParts.push({ zone, label, district: d });
+      zoneParts.push({ zones, zoneMat, label, district: d });
     }
   }
   buildZones(districts);
@@ -132,10 +146,12 @@ export function createCityScene(scene, districts) {
     pos.needsUpdate = true;
     setGroundGrid(SIZE, SEG, samples);
     groundGeo.computeVertexNormals();
-    for (const { zone, label } of zoneParts) {
-      scene.remove(zone);
-      zone.geometry.dispose();
-      zone.material.dispose();
+    for (const { zones, zoneMat, label } of zoneParts) {
+      for (const zone of zones) {
+        scene.remove(zone);
+        zone.geometry.dispose();
+      }
+      zoneMat.dispose();
       scene.remove(label.sprite);
       label.tex.dispose();
       label.sprite.material.dispose();
@@ -144,6 +160,7 @@ export function createCityScene(scene, districts) {
     buildZones(ds);
   }
 
+  createInterstateEdge(scene);
   createMountains(scene);
 
   return {
@@ -210,32 +227,164 @@ function drawLabelBar(ctx, pct) {
 
 // --- mountains -----------------------------------------------------------------
 
+// --- distant mountains ----------------------------------------------------------
+// One mountain = an irregular multi-peak heightfield patch (not a single cone):
+// 2-3 summits blended with max(), a jagged circumferential rim and angular
+// ridge noise, triangulated as flat-shaded low-poly facets. Overlapping the
+// ring at different distances gives broken, mountain-like skyline silhouettes.
+function mountainGeometry(rand, radius, height) {
+  const N = 16, RINGS = 6;
+  const nPeaks = 2 + ((rand() * 2) | 0);
+  const peaks = [];
+  for (let i = 0; i < nPeaks; i++) {
+    const a = rand() * Math.PI * 2;
+    const dist = i === 0 ? 0 : radius * (0.12 + rand() * 0.28);
+    peaks.push({
+      x: Math.cos(a) * dist,
+      z: Math.sin(a) * dist,
+      h: height * (i === 0 ? 1 : 0.5 + rand() * 0.35),
+      r: radius * (i === 0 ? 0.95 : 0.5 + rand() * 0.25),
+    });
+  }
+  const rim = [];
+  const ridge = [];
+  for (let k = 0; k < N; k++) {
+    rim.push(radius * (0.78 + rand() * 0.36));
+    ridge.push(0.82 + rand() * 0.36);
+  }
+  const heightAt = (x, z) => {
+    let h = 0;
+    for (const p of peaks) {
+      const d = Math.hypot(x - p.x, z - p.z);
+      const v = Math.max(0, 1 - d / p.r);
+      h = Math.max(h, p.h * Math.pow(v, 1.45));
+    }
+    return h;
+  };
+  const rings = [[{ x: 0, y: height, z: 0 }]];
+  for (let ri = 1; ri <= RINGS; ri++) {
+    const t = ri / RINGS;
+    const ring = [];
+    for (let k = 0; k < N; k++) {
+      const a = (k / N) * Math.PI * 2;
+      const rr = rim[k] * t;
+      const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
+      const y = ri === RINGS ? -3 : heightAt(x, z) * ridge[k] * (1 - t * t * 0.85);
+      ring.push({ x, y, z });
+    }
+    rings.push(ring);
+  }
+  const pos = [], uv = [];
+  const push = (v) => {
+    pos.push(v.x, v.y, v.z);
+    uv.push(v.x / (radius * 2) + 0.5, v.z / (radius * 2) + 0.5);
+  };
+  for (let k = 0; k < N; k++) {
+    push(rings[0][0]); push(rings[1][(k + 1) % N]); push(rings[1][k]);
+  }
+  for (let ri = 1; ri < RINGS; ri++) {
+    for (let k = 0; k < N; k++) {
+      const k1 = (k + 1) % N;
+      const a = rings[ri][k], b = rings[ri][k1], c = rings[ri + 1][k], d = rings[ri + 1][k1];
+      push(a); push(b); push(c);
+      push(b); push(d); push(c);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function createMountains(scene) {
   const rand = mulberry32(1337);
   const mat = new THREE.MeshLambertMaterial({ map: loadTexture('cliff.png', 3, 2), side: THREE.DoubleSide });
   const group = new THREE.Group();
-  for (let i = 0; i < 26; i++) {
-    const ang = (i / 26) * Math.PI * 2 + rand() * 0.2;
-    const dist = 1350 + rand() * 550;
-    const h = 260 + rand() * 320;
-    const r = 170 + rand() * 170;
-    const geo = new THREE.ConeGeometry(r, h, 7, 3);
-    // jitter vertices for an irregular rocky silhouette
-    const p = geo.attributes.position;
-    for (let v = 0; v < p.count; v++) {
-      const y = p.getY(v);
-      if (Math.abs(y - h / 2) < 1) continue; // keep apex intact
-      p.setX(v, p.getX(v) + (rand() - 0.5) * r * 0.28);
-      p.setZ(v, p.getZ(v) + (rand() - 0.5) * r * 0.28);
-      if (y < h / 2 - 5) p.setY(v, y + (rand() - 0.5) * h * 0.12);
-    }
-    geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(Math.cos(ang) * dist, h / 2 - 30, Math.sin(ang) * dist);
+  const COUNT = 24;
+  for (let i = 0; i < COUNT; i++) {
+    const ang = (i / COUNT) * Math.PI * 2 + (rand() - 0.5) * 0.18;
+    const dist = 1400 + rand() * 500;
+    const h = 220 + rand() * 300;
+    const r = 180 + rand() * 150;
+    const mesh = new THREE.Mesh(mountainGeometry(rand, r, h), mat);
+    mesh.position.set(Math.cos(ang) * dist, -30, Math.sin(ang) * dist);
     mesh.rotation.y = rand() * Math.PI;
     group.add(mesh);
   }
   scene.add(group);
+}
+
+// --- interstate edge extension + tunnels ---------------------------------------
+// testmap.js's drivable interstate ends at the portals (z = ±620). Visually the
+// road continues to the map edge and disappears into a tunnel mouth, instead of
+// stopping in the grass. This is scenery only: the portals stay the traffic
+// entry/exit points, so demand, routing and the portal anchor tests are
+// untouched.
+const INTERSTATE_X = 260;
+const INTERSTATE_PORTAL_Z = 620;
+const MAP_EDGE_Z = 1294;
+
+function createInterstateEdge(scene) {
+  const def = ROAD_TYPES.highway;
+  const w = roadWidth(def);
+  const lift = 0.32; // same as a locked highway in rebuildRoads
+  const mat = ribbonMaterial('highway', true);
+  const group = new THREE.Group();
+  for (const side of [-1, 1]) {
+    const portal = { x: INTERSTATE_X, z: side * INTERSTATE_PORTAL_Z };
+    const edge = { x: INTERSTATE_X, z: side * MAP_EDGE_Z };
+    // direction of travel: north side runs toward the city (+z), south away (-z)
+    const pts = side < 0 ? [edge, portal] : [portal, edge];
+    const ribbon = new THREE.Mesh(ribbonGeometry(pts, w, lift, 7, 0), mat);
+    ribbon.receiveShadow = true;
+    group.add(ribbon);
+    const mark = markingGeometry(pts, def, lift);
+    if (mark.white) {
+      const m = new THREE.Mesh(mark.white, MARK_MATS.white);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    if (mark.median) {
+      const m = new THREE.Mesh(mark.median, MARK_MATS.highwayMedian);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+  }
+  scene.add(group);
+  createTunnelPortals(scene);
+}
+
+function createTunnelPortals(scene) {
+  const rockMat = new THREE.MeshLambertMaterial({ map: loadTexture('cliff.png', 3, 2), side: THREE.DoubleSide });
+  const frameMat = new THREE.MeshLambertMaterial({ map: loadTexture('cliff.png', 1, 1), color: 0x8f9296 });
+  const darkMat = new THREE.MeshBasicMaterial({ color: 0x07090b });
+  for (const side of [-1, 1]) {
+    const zEdge = side * MAP_EDGE_Z;
+    const gy = groundHeight(INTERSTATE_X, zEdge);
+    const facing = -side; // mouth faces the map
+    const mouthZ = zEdge + facing * 0.8;
+    // dark tunnel opening (26 m wide × 11 m tall, bottom at road level)
+    const mouth = new THREE.Mesh(new THREE.PlaneGeometry(26, 11), darkMat);
+    mouth.position.set(INTERSTATE_X, gy + 5.5, mouthZ);
+    if (facing < 0) mouth.rotation.y = Math.PI;
+    scene.add(mouth);
+    // rock portal frame: two jambs + lintel
+    for (const sx of [-1, 1]) {
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(7, 15, 9), frameMat);
+      jamb.position.set(INTERSTATE_X + sx * 16.5, gy + 6.5, mouthZ + facing * 0.5);
+      jamb.castShadow = true;
+      scene.add(jamb);
+    }
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(40, 6, 9), frameMat);
+    lintel.position.set(INTERSTATE_X, gy + 13, mouthZ + facing * 0.5);
+    lintel.castShadow = true;
+    scene.add(lintel);
+    // rock mass behind the mouth so it reads as a tunnel into the hillside
+    const hill = new THREE.Mesh(mountainGeometry(mulberry32(side > 0 ? 0x91 : 0x92), 54, 56), rockMat);
+    hill.position.set(INTERSTATE_X, gy - 3, zEdge + side * 68);
+    scene.add(hill);
+  }
 }
 
 // --- road ribbons ---------------------------------------------------------------
@@ -1070,65 +1219,14 @@ export function createBuildings(scene, districts, net) {
     meshes = [];
     spots.length = 0;
 
-    const buildings = []; // { x, z, rot, parts }
-    // candidate spots on a grid inside each district, away from streets
-    ds.list.forEach((d, di) => {
-      const r = d.rect;
-      // building style comes from the district TYPE (G1: no name substrings);
-      // shopping is dressed commercial-style until the M3 maps need it
-      const kind = d.type === 'housing' ? 'housing'
-        : (d.type === 'commercial' || d.type === 'shopping') ? 'commercial'
-        : 'industrial';
-      for (let gx = r.minX + 10; gx < r.maxX - 8; gx += 14) {
-        for (let gz = r.minZ + 10; gz < r.maxZ - 8; gz += 14) {
-          // deterministic per-building seed from its position (+ district):
-          // every random choice below draws from THIS building's own rng, so
-          // a growth rebuild re-places the same buildings and only ADDS new
-          // ones in the annexed cells (G2)
-          const x0 = gx, z0 = gz;
-          const brand = mulberry32((Math.imul(Math.round(x0 * 8) | 0, 0x27d4eb2d)
-            ^ Math.imul(Math.round(z0 * 8) | 0, 0x9e3779b1)
-            ^ Math.imul(di + 1, 0x85ebca6b)) >>> 0);
-          const x = x0 + (brand() - 0.5) * 5, z = z0 + (brand() - 0.5) * 5;
-          const rot = brand() < 0.5 ? 0 : Math.PI / 2;
-          const seed = (Math.imul(Math.round(x * 8) | 0, 0x27d4eb2d)
-            ^ Math.imul(Math.round(z * 8) | 0, 0x9e3779b1)
-            ^ Math.imul(di + 1, 0x85ebca6b)) >>> 0;
-          let spec;
-          if (kind === 'housing') {
-            const roll = brand();
-            if (roll < 0.45) spec = createBuilding('cottage', { w: 4.2 + brand() * 1.6, l: 5 + brand() * 2 }, seed);
-            else if (roll < 0.75) spec = createBuilding('ranch', { w: 5.5 + brand() * 1.5, l: 7 + brand() * 1.5, h: 3 + brand() * 0.5 }, seed);
-            else spec = createBuilding('townhouse', { w: 4.8 + brand() * 1.2, l: 5.5 + brand() * 1, h: 5.2 + brand() * 2.4 }, seed);
-          } else if (kind === 'commercial') {
-            spec = createBuilding('commercial', { w: 9 + brand() * 6, l: 9 + brand() * 6, h: 8 + brand() * 8 }, seed);
-          } else {
-            spec = createBuilding('industrial', { w: 11 + brand() * 8, l: 10 + brand() * 4, h: 7 + brand() * 4 }, seed);
-          }
-          const fp = spec.footprint;
-          // axis-aligned half extents (rot is only ever 0 or 90°)
-          const ex = (rot ? fp.l : fp.w) / 2, ez = (rot ? fp.w : fp.l) / 2;
-          // keep the footprint clear of every street corridor: no building may
-          // overlap a road ribbon (grown by a small margin), so roads that run
-          // along existing streets — or their extensions — always stay buildable
-          let near = false;
-          for (const seg of n.segments.values()) {
-            const half = roadWidth(ROAD_TYPES[seg.type]) / 2 + 0.4;
-            for (let k = 0; k < seg.pts.length - 1; k++) {
-              if (segHitsRect(seg.pts[k], seg.pts[k + 1], x, z, ex + half, ez + half)) {
-                near = true; break;
-              }
-            }
-            if (near) break;
-          }
-          if (near) continue;
-          buildings.push({ x, z, rot, parts: spec.parts });
-          // obstacle registry: rect test in buildtools (r kept as a coarse
-          // circle fallback for anything still reading it)
-          spots.push({ x, z, ex, ez, r: Math.max(fp.w, fp.l) * 0.75 + 2.5 });
-        }
-      }
-    });
+    // candidate spots are planned per owned cell (see buildingLayout.js) so
+    // every annexed cell gets buildings regardless of the district's grid phase
+    const buildings = layoutDistrictBuildings(ds, n);
+    for (const b of buildings) {
+      // obstacle registry: rect test in buildtools (r kept as a coarse
+      // circle fallback for anything still reading it)
+      spots.push({ x: b.x, z: b.z, ex: b.ex, ez: b.ez, r: b.r });
+    }
 
     meshes = assembleBuildings(scene, buildings);
   }
@@ -1136,24 +1234,6 @@ export function createBuildings(scene, districts, net) {
   assemble(districts, net);
   // growth rebuild: same spots array identity (buildtools reads it live)
   return { spots, rebuild: (ds, n) => { assemble(ds, n); return spots; } };
-}
-
-// Segment vs axis-aligned rectangle intersection (Liang–Barsky slab clip).
-// Rect is centered at (cx, cz) with half extents (hx, hz).
-function segHitsRect(a, b, cx, cz, hx, hz) {
-  const dx = b.x - a.x, dz = b.z - a.z;
-  let t0 = 0, t1 = 1;
-  const edges = [
-    [-dx, a.x - (cx - hx)], [dx, (cx + hx) - a.x], // x slab
-    [-dz, a.z - (cz - hz)], [dz, (cz + hz) - a.z], // z slab
-  ];
-  for (const [p, q] of edges) {
-    if (Math.abs(p) < 1e-9) { if (q < 0) return false; continue; }
-    const t = q / p;
-    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
-    else { if (t < t0) return false; if (t < t1) t1 = t; }
-  }
-  return t0 <= t1;
 }
 
 // Unit geometries shared by every pool; parts are scaled per instance.

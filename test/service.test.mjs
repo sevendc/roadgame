@@ -13,7 +13,7 @@ import { captureGame, applyGame } from '../js/core/savegame.js';
 import {
   createService, canPlaceStation, placeStation, removeStation, stationHolders, stationLoad,
   nearestStation, serviceTick, serviceFuelArrive, serviceTowArrive, slotPose, serviceRate,
-  stationOverlapsRect, STATION_COST, SLOTS, CHARGE_S, REFUEL_S,
+  stationOverlapsRect, PUSH_CRAWL, STATION_COST, SLOTS, CHARGE_S, REFUEL_S,
 } from '../js/core/service.js';
 import { findRoute } from '../js/core/pathfinding.js';
 import { VEHICLE_TYPES } from '../js/data/vehicles.js';
@@ -513,6 +513,114 @@ const clearDriving = () => {
     trafficStep(tfleet, tgraph, 1 / 30, { onArrive: () => {}, fuelRegen: true });
   }
   check('the unreachable car still recovers via the fail-safe', car.mode === 'lane');
+}
+
+// --- 12. the push guy (owner idea 2026-12-28): the tow can't reach the car ----
+// The way to the highway is blocked/nonexistent (no connector) — a stranded
+// car in the city is recovered by the push guy: he walks from the nearest
+// station, pushes the car along the shoulder to the station, and the normal
+// drive-in refuel flow takes over.
+{
+  const towMap = {
+    extraAnchors: [
+      { name: 'Highway North', anchors: [{ x: 220, z: -150 }] },
+      { name: 'Highway South', anchors: [{ x: 220, z: 150 }] },
+    ],
+    districtSeeds: [{ name: 'A', type: 'housing', color: 1, cells: [[0, 0]] }],
+    demand: [],
+    lines: [{ a: { x: 220, z: -150 }, b: { x: 220, z: 150 }, type: 'highway', locked: true }],
+  };
+  const treg = createDistricts(towMap);
+  const tnet = createNetwork();
+  buildFromLines(tnet, [...treg.lines, ...towMap.lines]);
+  ensureAnchors(tnet, [...treg.anchorHolders(), ...towMap.extraAnchors]);
+  // NO highway access — the city component is isolated from the portals
+  let tgraph = buildGraph(tnet);
+  const tecon = createEconomy(STATION_COST + 5000);
+  const tfleet = createFleet();
+  const tdem = createDemand(towMap, treg);
+  const tservice = createService();
+  tservice.portals = tdem.portals;
+  // the station sits inside the city, beside A's north ring street
+  const tst = placeStation(tservice, tnet, 40, 56, { x: 40, z: 40 });
+  tgraph = buildGraph(tnet);
+
+  const tstep = () => {
+    serviceTick(tservice, tfleet, tgraph, tnet, tecon, 1 / 30);
+    trafficStep(tfleet, tgraph, 1 / 30, {
+      onArrive: () => {},
+      onFuelArrive: (c, edge, lane) => serviceFuelArrive(tservice, tfleet, c, edge, lane),
+      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, c, edge, lane),
+      fuelRegen: 'limp',
+    });
+  };
+
+  const aKeys = tnet.anchors.get('A');
+  const route = findRoute(tgraph, VEHICLE_TYPES.cityCar, aKeys[1], aKeys[0]);
+  const car = spawnCar(tfleet, tgraph, 'cityCar', route.edges, route.freeFlowTime, aKeys[1], aKeys[0]);
+  car.originDistrict = 'A';
+  car.fuel = 0;
+  tstep();
+  check('test setup: stranded in a city the tow cannot reach', car.mode === 'stranded');
+  tstep();
+  const guy = tservice.pushers[0];
+  check('no tow spawned — the push guy was dispatched instead',
+    !tfleet.cars.some((c) => c.type === 'towTruck') && guy?.phase === 'walk'
+    && car.pushEnRoute === true);
+  const fuelAtDispatch = car.fuel;
+  for (let i = 0; i < 120; i++) tstep(); // 4 s of walk — the gate must hold
+  check('no limp-charge while the push guy is en route',
+    car.mode === 'stranded' && car.fuel === fuelAtDispatch);
+
+  // walk → push: the car creeps along the shoulder toward the station
+  let pushing = false;
+  for (let i = 0; i < 3000 && !pushing; i++) {
+    tstep();
+    pushing = tservice.pushers[0]?.phase === 'push';
+  }
+  const strandPos = { x: car.x, z: car.z };
+  check('the guy reached the car and started pushing', pushing
+    && tservice.pushers[0]?.carId === car.id);
+  for (let i = 0; i < 60; i++) tstep(); // 2 s of creep
+  check('the pushed car creeps along the shoulder (crawl speed, off the lane)',
+    pushing && car.v === PUSH_CRAWL
+      && Math.hypot(car.x - strandPos.x, car.z - strandPos.z) > 0.5);
+
+  // push completes → the drive-in refuel flow takes over → fee → resume
+  let handed = false;
+  for (let i = 0; i < 4000 && !handed; i++) {
+    tstep();
+    handed = tservice.pushers.length === 0 && car.mode === 'refuel'
+      && car.fuelStop === tst.id && car.refuelDestNode === aKeys[0];
+  }
+  check('at the curb the drive-in refuel took over (original trip parked)',
+    handed && !tservice.pushers.length);
+  let resumed = false;
+  for (let i = 0; i < 1500 && !resumed; i++) {
+    tstep();
+    resumed = car.mode === 'lane' && car.refuelDestNode == null
+      && car.fuelStop == null && car.destNode === aKeys[0];
+  }
+  check('the pushed car was served, paid the fee and resumed its original trip',
+    resumed && car.fuel > 0.9);
+  check('the station counted the pushed customer', tst.served >= 1 && tecon.fuelEarned >= 6);
+
+  // --- 12b. contract validation: a vanished pusher must not gate forever ----
+  const route2 = findRoute(tgraph, VEHICLE_TYPES.cityCar, aKeys[0], aKeys[1]);
+  const car2 = spawnCar(tfleet, tgraph, 'cityCar', route2.edges, route2.freeFlowTime, aKeys[0], aKeys[1]);
+  car2.originDistrict = 'A';
+  car2.fuel = 0;
+  tstep();
+  tstep();
+  check('test setup: second stranded car got a pusher', car2.pushEnRoute === true
+    && tservice.pushers.some((p) => p.carId === car2.id));
+  tservice.pushers = []; // the guy vanishes (e.g. a reloaded savegame)
+  let redone = false;
+  for (let i = 0; i < 400 && !redone; i++) {
+    tstep(); // the gate lifts at once; the re-dispatch waits out the 10 s cadence
+    redone = car2.pushEnRoute === true && tservice.pushers.some((p) => p.carId === car2.id);
+  }
+  check('the stale gate is lifted and the guy re-dispatched', redone);
 }
 
 console.log(failures ? `\n${failures} failure(s)` : '\nAll service tests passed.');

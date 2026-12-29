@@ -9,6 +9,7 @@ import { createCamera } from './render/camera.js';
 import { createCityScene, rebuildRoads, disposeRoads, createTrees, createBuildings } from './render/citymesh.js';
 import { createVehicleRenderer } from './render/vehicles.js';
 import { createStationRenderer } from './render/stations.js';
+import { createPusherRenderer } from './render/pushguy.js';
 import { createBubbles } from './render/bubbles.js';
 import { createInspector } from './ui/inspector.js';
 import { createHUD } from './ui/hud.js';
@@ -239,6 +240,8 @@ const trees = createTrees(scene, net, districts);
 // Fuel & Charge stations (player-placed, fuel.md F2)
 const stationRenderer = createStationRenderer(scene);
 stationRenderer.sync(service.stations, net);
+// the push guy (fuel.md owner idea): tiny pedestrian pool for service.pushers
+const pusherFx = createPusherRenderer(scene);
 // static parked cars: seeded by the session so a restored save renders the
 // same parked fleet (cosmetic, but restores should match)
 vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
@@ -372,6 +375,7 @@ function frame() {
 
   vehicles.sync(fleet, dem.waitingCars);
   bubbles.sync(fleet, dem.waitingCars, fleet.simT);
+  pusherFx.sync(service.pushers);
   cam.update(dt);
   inspector.tick(dt);
   cityFx.update(dt);

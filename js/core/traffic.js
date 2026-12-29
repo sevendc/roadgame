@@ -813,9 +813,10 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
     if ((fleet.simT + car.id) % 4 < dt) {
       car.bubble = { kind: 'broken', until: fleet.simT + 2.4 };
     }
-    // a tow is handling this car (fuel.md F3): no self-recovery while the
-    // truck is on its way — the regen trickle would wake it mid-contract
-    if (car.towEnRoute) continue;
+    // a tow truck or the push guy is handling this car (fuel.md F3): no
+    // self-recovery while service is en route — the trickle would wake it
+    // mid-contract
+    if (car.towEnRoute || car.pushEnRoute) continue;
     if (!regenMode) continue;
     const cap = regenMode === 'limp' ? FUEL_LIMP : 1;
     if ((car.fuel ?? 0) < cap) car.fuel = Math.min(cap, (car.fuel ?? 0) + dt / FUEL_REGEN_S);

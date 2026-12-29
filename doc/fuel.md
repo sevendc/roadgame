@@ -315,22 +315,45 @@ serviceTick(state, fleet, graph, net, econ, dt, hooks)   // every ~1 s:
 
 **Owner idea (2026-12-28): the push guy.** When a car runs out of gas and there is
 no service coming for it (no depot tow en route), a little guy walks to the
-stranded car and **pushes it to the nearest gas station**. Design sketch:
+stranded car and **pushes it to the nearest gas station**. Original sketch:
+replace the "highway fallback tow" for the no-depot case — funnier, cheaper to
+animate (no hitched-cargo rig), and it gives stations a visible employee.
 
-- Trigger: a car sits stranded (mode `'stranded'`, broken bubble up) and no tow
-  is dispatched/reachable — i.e. the no-depot case that today falls back to the
-  highway tow or the limp regen.
-- The guy: a tiny pedestrian mesh that spawns at the nearest station, walks
-  along the road to the car (plain lerp walk, no lane graph — he's a
-  pedestrian), then pushes: the car creeps along its shoulder toward the
-  station at crawl speed until it reaches the driveway, where the normal
-  drive-in refuel flow takes over. Guy despawns at the pump.
-- This could *replace* the "highway fallback tow" for the no-depot case —
-  funnier, cheaper to animate (no hitched-cargo rig), and it gives stations a
-  visible employee. The tow truck then stays purely a depot feature (F4).
-- Open questions: does the player pay a small push fee or is it free station
-  service? push speed (slow enough to be readable, fast enough not to clog)?
-  what if the nearest station is bulldozed mid-push (fall back to limp regen)?
+**Owner decision (2026-12-28, after F3 shipped): keep BOTH.** The tow truck
+stays the first choice whenever the highway route to the car exists; the push
+guy covers the case where that route is blocked or nonexistent
+(disconnected city). Implemented as F3.5 below.
+
+### F3.5 — the push guy *(done 2026-12-28; owner idea above, implemented as the
+### no-highway fallback)*
+
+- **Trigger**: a stranded car the municipal tow CANNOT reach — `dispatchTow`
+  finds no portal route (the way to the highway blocked or nonexistent) — and
+  a station exists. The tow stays the first choice whenever the highway route
+  exists; the guy covers the disconnected-city case.
+- **The guy** (`js/core/service.js` §push guy): spawns at the nearest station,
+  walks along the road to the car (the reverse of the push path — a plain
+  polyline lerp, no lane graph, `PUSH_SPEED` 1.6 m/s), then pushes: the car
+  creeps along the SHOULDER (`laneOffset + 1.6`, never entering the lane) at
+  `PUSH_CRAWL` 1.0 m/s, following a route built from the lane polylines
+  (parked edge → the end that reaches the station anchor → route edges).
+  Free station service (no push fee — the station earns the refuel fee at
+  the pump).
+- **Handoff**: at the station curb the normal drive-in refuel flow takes
+  over — `serviceFuelArrive` tweens the car from the shoulder into the lot
+  (fee → tank full → the original trip resumes, `refuelDestNode` preserved).
+  The guy despawns at the curb.
+- **Gating + validation**: `car.pushEnRoute` gates the regen like
+  `car.towEnRoute`; the serviceTick contract validation lifts stale gates
+  (pusher/truck gone — e.g. a station bulldozed mid-push, a route blocked
+  mid-drive, or a savegame reloaded mid-contract) so the scan re-dispatches
+  and the fail-safe regen keeps applying when nobody can come (§8.5).
+- **Render**: `js/render/pushguy.js` — a small pool of hi-vis pedestrians
+  (torso/head/legs plain meshes), positioned from `service.pushers`.
+- **Tests**: `test/service.test.mjs` §12 (tow-unreachable → guy walks → push
+  along the shoulder → drive-in → fee → original trip resumed) and §12b
+  (stale gate lifted + re-dispatch); browser E2E unchanged (the push guy is
+  Node-covered; the tow path is asserted in §12b of the E2E).
 
 - [x] `towTruck` vehicle type + `cars.js` factory (flat tilt bed, amber light
       bar, beacons) + hitched-car rendering (`vehicles.js` writes the cargo

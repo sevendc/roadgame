@@ -82,6 +82,15 @@ function buffered(s, key) {
   }));
 }
 
+// euclidean centre distance from every district's cells (buds spawn far away)
+function farFrom(s, key, minDist) {
+  const [i, j] = key.split(',').map(Number);
+  return s.reg.list.every((d) => [...d.cells].every((k) => {
+    const [oi, oj] = k.split(',').map(Number);
+    return k === key || Math.hypot(i - oi, j - oj) >= minDist;
+  }));
+}
+
 // --- 1. one growth event ------------------------------------------------------
 {
   const s = boot(5);
@@ -312,10 +321,14 @@ function buffered(s, key) {
     lines: [],
   };
   const s = bootFrom(map, 16);
+  // growth is shape-weighted now, not anchor-marched — wall the other three
+  // sides (off-lattice, like the original recipe) so (1,0) is the only
+  // annexable cell; the test targets the border-gap clamp, not the direction
+  addSegment(s.net, { pts: [{ x: 0, z: -10 }, { x: 0, z: 50 }], type: 'street', costPaid: 0 });
+  addSegment(s.net, { pts: [{ x: 30, z: 60 }, { x: 50, z: 60 }], type: 'street', costPaid: 0 });
+  addSegment(s.net, { pts: [{ x: 30, z: -20 }, { x: 50, z: -20 }], type: 'street', costPaid: 0 });
+  s.graph = buildGraph(s.net);
   s.econ.arrivals.set('A', 60);
-  const keys = s.net.anchors.get('A');
-  const east = keys.map((k) => s.graph.nodes.get(k)).sort((a, b) => b.x - a.x)[0];
-  s.econ.nodeArrivals.set(east.key, 100);
   tick(s); // A annexes (1,0); its east border line x=100 coincides with B's west ring
   const x100 = [...s.net.segments.values()].filter((sg) => sg.pts.every((p) => Math.abs(p.x - 100) < 0.01));
   const clean = x100.every((sg) => {
@@ -435,6 +448,82 @@ function buffered(s, key) {
   const a = run(31), b = run(31);
   check('same seed ⇒ same bud (name + cell)', a.length === 1 && JSON.stringify(a) === JSON.stringify(b));
   check('different seed also buds exactly one district', run(32).length === 1);
+}
+
+// --- 12. compact growth (2026-12-28 play-test revision): no more strips -----
+// Annexation PREFERS compact shapes without forcing squares: 1×3 rectangles
+// and L-shapes happen, but a district never stretches into a long strip (the
+// old anchor-marched growth widened one-block seeds until every step read as
+// "the district doubled in size").
+{
+  const runs = [20, 21, 22, 23, 24].map((seed) => {
+    const s = boot(seed);
+    const d = s.reg.byName.get('A');
+    const steps = [];
+    let ticks = 0;
+    while (d.cells.size < MAX_CELLS && ticks++ < 80) {
+      s.econ.arrivals.set('A', 60);
+      for (const g of tick(s)) {
+        if (g !== d) continue;
+        let i0 = Infinity, i1 = -Infinity, j0 = Infinity, j1 = -Infinity;
+        for (const k of g.cells) {
+          const [i, j] = k.split(',').map(Number);
+          i0 = Math.min(i0, i); i1 = Math.max(i1, i);
+          j0 = Math.min(j0, j); j1 = Math.max(j1, j);
+        }
+        steps.push({ n: g.cells.size, w: i1 - i0 + 1, h: j1 - j0 + 1 });
+      }
+    }
+    return { seed, steps };
+  });
+  const shape = ({ w, h }) => `${w}x${h}`;
+  check('every district reaches the cell cap', runs.every((r) => r.steps.length === MAX_CELLS - 1));
+  check('no strip growth: a 1-wide district never exceeds 3 cells long',
+    runs.every((r) => r.steps.every(({ w, h }) => Math.min(w, h) > 1 || Math.max(w, h) <= 3)));
+  check('no extreme aspect ratios (a 1×3 is fine, a 1×4 is not)',
+    runs.every((r) => r.steps.every(({ w, h }) => Math.max(w, h) <= 3 * Math.min(w, h))));
+  check('districts stay compact at the cap (aspect ≤ 2)',
+    runs.every((r) => {
+      const f = r.steps.at(-1);
+      return Math.max(f.w, f.h) <= 2 * Math.min(f.w, f.h);
+    }));
+  check('shapes are organic, not hard-locked squares: some step (≥ 3 cells) is '
+    + 'an L-shape or a 1×3 rectangle',
+    runs.some((r) => r.steps.some(({ n, w, h }) => (w * h > n && n >= 3)
+      || (Math.min(w, h) === 1 && Math.max(w, h) === 3))));
+  check('different seeds grow different shapes',
+    new Set(runs.map((r) => shape(r.steps.at(-1)))).size > 1);
+}
+
+// --- 13. buds spawn far away (2026-12-28 play-test revision) ------------------
+// A district with no room to grow seeds its successor at a RANDOM spot
+// ≥ 5 lattice cells (200 m centre distance) from EVERY district — not next
+// door to its parent.
+{
+  const s = boot(25);
+  wallIn(s, s.reg.byName.get('A'));
+  s.econ.arrivals.set('A', 500);
+  const grown = tick(s);
+  const bud = grown.find((d) => d !== s.reg.byName.get('A'));
+  check('no room to grow ⇒ a new district buds', !!bud);
+  check('bud spawned ≥ 5 cells from EVERY district (far away, not next door)',
+    bud && farFrom(s, [...bud.cells][0], 5));
+  check('the full distance rule was honoured (no relaxation needed)',
+    s.growth.lastBudDist === 5);
+  check('bud still keeps the ring buffer', bud && buffered(s, [...bud.cells][0]));
+}
+// relaxation: an impossible distance rule still buds (stepping down to the
+// buffer floor) instead of pinning the meter
+{
+  const s = boot(26);
+  s.growth.budMinDist = 20; // impossible on this map
+  wallIn(s, s.reg.byName.get('A'));
+  s.econ.arrivals.set('A', 500);
+  const grown = tick(s);
+  const bud = grown.find((d) => d !== s.reg.byName.get('A'));
+  check('impossible distance relaxes stepwise and still buds', !!bud
+    && s.growth.lastBudDist < 20 && s.growth.lastBudDist >= 2);
+  check('relaxed bud keeps the ring buffer', bud && buffered(s, [...bud.cells][0]));
 }
 
 console.log(failures ? `\n${failures} failure(s)` : '\nAll growth tests passed.');

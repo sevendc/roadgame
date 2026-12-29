@@ -1,6 +1,9 @@
 # Art Pipeline
 
-How the game's visuals are produced. Status: **v1 in place** · Last updated: 2026-12-26
+How the game's visuals are produced. Status: **v1 in place · texture set deprecated —
+being replaced by the procedural factory ([noisetex.md](noisetex.md), P3 deletes the
+PNG set + this file's texture sections; ComfyUI stays relevant only for future music,
+settings.md §6)** · Last updated: 2026-12-29
 
 ## Direction
 

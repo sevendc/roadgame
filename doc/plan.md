@@ -46,11 +46,21 @@ From the latest play session. **Triage 2026-12-29: items 1–4, 7, 8, 11 and 13
 were already fixed** in PRs #5/#6 (commits `317212e`, `229fb3d`, `956e273`)
 — the list below was stale. Still open:
 
-**Traffic (traffic.js / fleet):**
-5. Cars still disappear sometimes — not fully root-caused; the earlier
-   despawn fixes didn't cover all cases.
-6. Cars do a little "dance" in intersections — visible position jitter
-   during junction maneuvers (conflict resolution / lane transition).
+**Traffic (traffic.js / fleet):** — **both fixed 2026-12-29**
+5. ~~Cars still disappear sometimes~~ — root-caused: `repairFleet` (which runs
+   on EVERY network edit — growth, build, bulldoze, station) dropped
+   mid-junction cars whose edge vanished (the lineage remap gate required
+   lane mode), and the last-resort re-route demanded the whole fresh route
+   include the snapped edge (it usually didn't) or stay within 25 m.
+   Fixed: conn cars remap like lane cars, the nearest lane within 40 m that
+   can still REACH the destination is used, and every despawn now records a
+   reason in `fleet.despawnLog` (diagnostics: `test/diag-traffic.mjs`).
+6. ~~Cars do a little "dance" in intersections~~ — same root: the old
+   `repairFleet` force-converted every mid-junction car back to its departed
+   lane's end, so each growth/build event teleported crossing cars backward
+   into the junction throat to re-run the crossing. Fixed: a conn car whose
+   both edges survive a rebuild stays exactly where it is (the connector
+   regenerates identically from the same lane endpoints).
 
 **UI (ui/):**
 9. ~~Curve road drawing is not really working~~ — **fixed 2026-12-29**:
@@ -744,6 +754,31 @@ relaxing stepwise when crowded. Details + checklist in
 - **Tests**: `test/oneway.test.mjs` (graph shape, route both ways, a car
   end-to-end, T-junction turn rules, validation, chevron paint); wired
   into `npm test`.
+
+### Traffic stability — cars disappearing + the junction dance (done 2026-12-29, known issues #5/#6)
+Both bugs shared one root: `repairFleet` runs on every network edit (growth
+events fire every few minutes per district, plus every build/doze/station),
+and it mishandled cars mid-junction.
+- **The dance**: the old conn-car branch force-converted every connector-mode
+  car back to `s = lane.length` — a backward teleport into the junction
+  throat, re-running the crossing on every rebuild.
+- **The disappearances**: the lineage remap gate required `mode === 'lane'`,
+  so a conn car whose edge vanished skipped remapping entirely; the
+  last-resort re-route additionally required the whole fresh route to
+  contain the snapped edge (usually false) and a 25 m radius (a demolished
+  road's own continuation sits ~30 m away).
+- **Fixes**: conn cars with both edges surviving stay exactly where they are
+  (connectors regenerate identically from the same lane endpoints);
+  vanished-edge conn cars land forward on the surviving next edge or pull
+  back with a freshly re-routed tail; the re-route picks the nearest lane
+  within 40 m that can still reach the destination; every despawn records a
+  reason (`fleet.despawnLog`) — `'exit-trip'` is the only legit normal-play
+  reason.
+- **Tests**: `test/repair.test.mjs` (5 scenarios: rebuild continuity,
+  departed-edge removal, landing-edge removal, removed-road lane car,
+  despawn-reason logging) + `test/diag-traffic.mjs` (600 s sim with
+  player-like edits every 10 s: 0 s-regressions, 0 teleports, 0 NaN,
+  only `exit-trip` despawns). Stress run clean (nan=0).
 
 ---
 

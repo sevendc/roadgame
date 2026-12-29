@@ -39,14 +39,21 @@ export const FUEL_REGEN_S = 240; // stranded trickle-charge: full tank over 4 mi
 export const FUEL_LIMP = 0.15;
 
 export function createFleet() {
-  return { cars: [], nextId: 1, simT: 0, tick: 0, used: [], byId: new Map() };
+  return { cars: [], nextId: 1, simT: 0, tick: 0, used: [], byId: new Map(),
+    // despawn diagnostics (bug #5): the last despawns with their reason —
+    // 'exit-trip' is the legit leaving-town flow, anything else is worth a look
+    despawnLog: [] };
 }
 
-export function despawn(fleet, car) {
+export function despawn(fleet, car, reason = 'unspecified') {
   releaseCrossing(car);
   const i = fleet.cars.indexOf(car);
   if (i >= 0) fleet.cars.splice(i, 1);
   fleet.byId.delete(car.id);
+  if (fleet.despawnLog) {
+    fleet.despawnLog.push({ t: Math.round(fleet.simT), id: car.id, reason });
+    if (fleet.despawnLog.length > 64) fleet.despawnLog.shift();
+  }
 }
 
 // --- junction movement bookkeeping -------------------------------------------
@@ -534,7 +541,7 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
   for (const car of phaseA) {
     if (car.mode === 'parked' || car.mode === 'stranded' || car.mode === 'refuel') continue;
     const edge = graph.edges.get(car.edgeId);
-    if (!edge) { hooks.onBlocked?.(car); despawn(fleet, car); continue; }
+    if (!edge) { hooks.onBlocked?.(car); despawn(fleet, car, 'edge-vanished'); continue; }
 
     if (car.mode === 'lane') {
       if (!edge.lanes[car.laneIdx]) car.laneIdx = 0; // lane count changed (road upgraded)
@@ -568,19 +575,19 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
           // arrived: pay out, then either leave the map (portal trip) or park
           // beside the road and wait for the next resident trip
           hooks.onArrive?.(car);
-          if (car.exitTrip) { despawn(fleet, car); continue; }
+          if (car.exitTrip) { despawn(fleet, car, 'exit-trip'); continue; }
           parkCar(fleet, car, edge, lane);
           continue;
         }
         const res = tryTransition(fleet, graph, car, lane);
-        if (res === 'blocked') { hooks.onBlocked?.(car); despawn(fleet, car); continue; }
+        if (res === 'blocked') { hooks.onBlocked?.(car); despawn(fleet, car, 'route-broken'); continue; }
         // 'wait': hold at the lane end until the landing spot clears
       }
     } else {
       if (car.s > car.conn.length) {
         const nextEdge = graph.edges.get(car.nextEdgeId);
         const landS = car.s - car.conn.length;
-        if (!nextEdge) { despawn(fleet, car); continue; }
+        if (!nextEdge) { despawn(fleet, car, 'landing-edge-vanished'); continue; }
         if (!nextEdge.lanes[car.nextLaneIdx]) car.nextLaneIdx = 0;
         if (landingBlocked(fleet, nextEdge.id, car.nextLaneIdx, landS, car.veh.length)) {
           car.s = car.conn.length; // hold at the connector end
@@ -855,23 +862,103 @@ export function repairFleet(fleet, graph, net) {
       if (car.parkEdgeId && !graph.edges.has(car.parkEdgeId)) {
         fleet.cars.splice(i, 1);
         fleet.byId.delete(car.id);
+        fleet.despawnLog?.push({ t: Math.round(fleet.simT), id: car.id, reason: 'park-spot-edge-gone' });
       }
       continue;
     }
 
     let kept = true;
 
+    // 0. a car mid-junction (connector mode): its connector regenerates
+    // IDENTICALLY from the same lane endpoints, so if both its edges survive
+    // the edit the car stays exactly where it is — pulling it back to the lane
+    // end made every growth/build event teleport mid-junction cars backward
+    // into the junction throat and re-run the crossing (the visible "dance",
+    // known issue #6). Only a vanished edge needs the fallbacks below.
+    const connCar = car.mode === 'conn';
+    if (connCar && graph.edges.has(car.edgeId) && graph.edges.has(car.nextEdgeId)) {
+      // remap the remaining route, then re-derive nextEdgeId from it
+      const remapped = [];
+      for (let r = car.edgeIdx; r < car.route.length; r++) {
+        const m = remapEdge(car.route[r]);
+        if (!m) { kept = false; break; }
+        remapped.push(...m);
+      }
+      if (kept) {
+        car.route = remapped;
+        car.edgeIdx = remapped.indexOf(car.edgeId);
+        const nextIdx = car.edgeIdx + 1;
+        const nextId = remapped[nextIdx];
+        if (car.edgeIdx < 0 || !nextId || !graph.edges.has(nextId)) {
+          kept = false; // fall through to the generic fallbacks
+        } else {
+          car.nextEdgeId = nextId;
+          const ne = graph.edges.get(nextId);
+          if (!ne.lanes[car.nextLaneIdx]) car.nextLaneIdx = 0;
+          // s stays valid: the regenerated connector has the same geometry
+        }
+      }
+      if (kept) {
+        car.crossNode = null; // nodes were rebuilt; re-request at the junction
+        car.movKey = null;
+        car.container = null;
+        continue; // nothing else to fix for this car
+      }
+      kept = true; // reset: evaluate the generic fallbacks from here
+    }
+
     // 1. remap the current edge (with arc-length offset)
     const segId = car.edgeId.split('#')[0];
     const dir = car.edgeId.split('#')[1];
     if (graph.edges.has(car.edgeId)) {
       if (car.mode === 'conn') {
-        // connectors are rebuilt: force re-transition from the lane end
-        const edge = graph.edges.get(car.edgeId);
-        if (!edge.lanes[car.laneIdx]) car.laneIdx = 0;
-        car.mode = 'lane';
-        car.s = edge.lanes[car.laneIdx].length + 0.01;
-        car.conn = null;
+        // the departed edge survived but step 0 failed: either the landing
+        // edge is gone or the route remap broke. The car is AT the junction —
+        // land it on the surviving next edge (small forward hop, route tail
+        // rebuilt fresh), or pull it back to the lane end if even that is
+        // gone. This used to teleport every conn car on every rebuild.
+        const fromEdge = graph.edges.get(car.edgeId);
+        const nextEdge = graph.edges.get(car.nextEdgeId);
+        const landS = car.s - (car.conn?.length ?? 0);
+        if (nextEdge && landS >= 0 && Number.isFinite(landS)) {
+          const li = Math.min(car.nextLaneIdx, nextEdge.lanes.length - 1);
+          if (!nextEdge.lanes[li]) {
+            car.mode = 'lane'; // degenerate landing edge — pull back instead
+            car.edgeId = fromEdge.id;
+            car.s = (fromEdge.lanes[car.laneIdx]?.length ?? 0) + 0.01;
+            car.conn = null;
+            car.nextEdgeId = null;
+            const alt = car.destNode
+              ? findRoute(graph, car.veh, fromEdge.to, car.destNode)
+              : null;
+            if (!alt) { kept = false; }
+            else { car.route = [car.edgeId, ...alt.edges]; car.edgeIdx = 0; }
+          } else {
+            car.mode = 'lane';
+            car.edgeId = nextEdge.id;
+            car.laneIdx = li;
+            car.s = Math.max(0.01, landS);
+            car.conn = null;
+            car.nextEdgeId = null;
+            const alt = car.destNode
+              ? findRoute(graph, car.veh, nextEdge.to, car.destNode)
+              : null;
+            car.route = alt ? [car.edgeId, ...alt.edges] : [car.edgeId];
+            car.edgeIdx = 0;
+          }
+        } else if (fromEdge && fromEdge.lanes[car.laneIdx]) {
+          car.mode = 'lane';
+          car.s = fromEdge.lanes[car.laneIdx].length + 0.01;
+          car.conn = null;
+          car.nextEdgeId = null;
+          const alt = car.destNode
+            ? findRoute(graph, car.veh, fromEdge.to, car.destNode)
+            : null;
+          if (!alt) { kept = false; }
+          else { car.route = [car.edgeId, ...alt.edges]; car.edgeIdx = 0; }
+        } else {
+          kept = false; // both edges gone — generic fallbacks below
+        }
       }
     } else {
       const pieces = lineage.get(segId);
@@ -923,30 +1010,41 @@ export function repairFleet(fleet, graph, net) {
       for (const e of graph.edges.values()) {
         for (let li = 0; li < e.lanes.length; li++) {
           const pr = projectPointPath(car, e.lanes[li].pts);
-          if (!best || pr.d < best.d) best = { d: pr.d, edgeId: e.id, laneIdx: li, s: pr.s, from: e.from };
+          if (pr.d >= 40) continue;
+          // the snapped lane must actually be able to REACH the destination —
+          // the nearest lane often points elsewhere (stub / opposite piece),
+          // and requiring the whole fresh route to include the snapped edge
+          // (the old check) dropped the car whenever it didn't
+          const rest = findRoute(graph, car.veh, e.to, car.destNode);
+          if (!rest) continue;
+          const score = pr.d + rest.freeFlowTime * 3; // nearby lanes that lead home win
+          if (!best || score < best.score) {
+            best = { score, edgeId: e.id, laneIdx: li, s: pr.s, rest };
+          }
         }
       }
-      if (best && best.d < 25) {
-        const route = findRoute(graph, car.veh, best.from, car.destNode);
-        const idx = route ? route.edges.indexOf(best.edgeId) : -1;
-        if (route && idx >= 0) {
-          car.route = route.edges.slice(idx);
-          car.edgeIdx = 0;
-          car.edgeId = best.edgeId;
-          car.laneIdx = best.laneIdx;
-          car.mode = 'lane';
-          car.s = Math.max(0.01, best.s);
-          car.conn = null;
-          car.v = Math.min(car.v || 2, 6);
-          car.freeFlowTime = route.freeFlowTime;
-          kept = true;
-        }
+      // 40 m: a demolished road's own continuation is often this far away (the
+      // car sits mid-piece); within that radius snapping to the nearest usable
+      // lane reads as the car continuing on the surviving network. Beyond it
+      // the car is genuinely stranded on removed asphalt — honest despawn.
+      if (best) {
+        car.route = [best.edgeId, ...best.rest.edges];
+        car.edgeIdx = 0;
+        car.edgeId = best.edgeId;
+        car.laneIdx = best.laneIdx;
+        car.mode = 'lane';
+        car.s = Math.max(0.01, best.s);
+        car.conn = null;
+        car.v = Math.min(car.v || 2, 6);
+        car.freeFlowTime = best.rest.freeFlowTime;
+        kept = true;
       }
     }
 
     if (!kept) {
       fleet.cars.splice(i, 1);
       fleet.byId.delete(car.id);
+      fleet.despawnLog?.push({ t: Math.round(fleet.simT), id: car.id, reason: 'repair-unrecoverable' });
     } else {
       car.crossNode = null; // nodes were rebuilt; re-request at the junction
       car.movKey = null;

@@ -565,5 +565,63 @@ function farFrom(s, key, minDist) {
   check('relaxed bud keeps the ring buffer', bud && buffered(s, [...bud.cells][0]));
 }
 
+// --- 14. growthStatus (G4 hover-tooltip source) ---------------------------------
+// One derived status per district — paused / landlocked / capped / growing —
+// shared by the UI tooltip; the `landlocked` pin flag must clear again when
+// the district can grow or bud.
+{
+  const { growthStatus } = await import('../js/core/growth.js');
+
+  // normal: a freshly booted district is growing
+  const s = boot(27);
+  check('unblocked district reads as growing',
+    growthStatus(s.growth, s.reg.byName.get('A')) === 'growing');
+
+  // capped: drive A to MAX_CELLS with the bud disabled (no demand pressure)
+  const map2 = makeMap();
+  map2.demand = [];
+  const s2 = bootFrom(map2, 9);
+  const A2 = s2.reg.byName.get('A');
+  s2.growth.budMinDist = 20; // impossible → no budded districts to confuse the count
+  while (A2.cells.size < MAX_CELLS) { s2.econ.arrivals.set('A', 60); tick(s2); }
+  check('district at the block cap reads as capped',
+    A2.cells.size === MAX_CELLS && growthStatus(s2.growth, A2) === 'capped');
+
+  // landlocked: wall a fresh district in with no demand → meter pins, and the
+  // flag clears once demand pressure lets it bud again (the §5 recipe)
+  const map3 = makeMap();
+  map3.demand = [];
+  const s3 = bootFrom(map3, 9);
+  wallIn(s3, s3.reg.byName.get('B'));
+  s3.econ.arrivals.set('B', 500);
+  tick(s3);
+  const B3 = s3.reg.byName.get('B');
+  check('walled-in, unpressured district reads as landlocked',
+    B3.growth.landlocked === true && growthStatus(s3.growth, B3) === 'landlocked');
+  // pressure arrives (a template lands, as main.js's onBud refresh does for a
+  // live city): the next full meter buds INSTEAD of pinning and the flag clears
+  s3.dem.templates.push({ fromType: 'housing', toType: 'commercial', rate: 0.5, types: { cityCar: 1 } });
+  refreshDemand(s3.dem, s3.reg);
+  s3.econ.arrivals.set('B', 500);
+  const grownB = tick(s3);
+  const bud3 = grownB.find((d) => d !== B3);
+  check('later pressure buds and the landlocked flag clears',
+    !!bud3 && B3.growth.landlocked === false && growthStatus(s3.growth, B3) === 'growing');
+
+  // paused: the §7 recipe — a fully crawling fleet holds growth
+  const s4 = boot(13);
+  const mkCar = () => ({ mode: 'lane', originDistrict: 'A', stuckT: 5, v: 0 });
+  s4.fleet.cars.push(mkCar(), mkCar());
+  s4.econ.arrivals.set('A', 100);
+  tick(s4); tick(s4); // two crawling ticks clear the PAUSE_GRACE
+  check('gridlocked district reads as paused',
+    growthStatus(s4.growth, s4.reg.byName.get('A')) === 'paused');
+  s4.fleet.cars.length = 0;
+  tick(s4);
+  check('jam clears ⇒ status returns to growing',
+    growthStatus(s4.growth, s4.reg.byName.get('A')) === 'growing');
+}
+
+
 console.log(failures ? `\n${failures} failure(s)` : '\nAll growth tests passed.');
 process.exit(failures ? 1 : 0);

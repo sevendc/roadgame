@@ -12,6 +12,7 @@ import { createStationRenderer } from './render/stations.js';
 import { createPusherRenderer } from './render/pushguy.js';
 import { createBubbles } from './render/bubbles.js';
 import { createInspector } from './ui/inspector.js';
+import { createZoneTip } from './ui/zoneTip.js';
 import { createHUD } from './ui/hud.js';
 import { createBuildTools } from './ui/buildtools.js';
 import { createMapNetwork, TEST_MAP } from './data/maps/testmap.js';
@@ -256,6 +257,15 @@ const inspector = createInspector({
   camRig: cam,
 });
 
+// district hover tooltip (G4): growth meter + stalled state when the mouse
+// rests on a district's zone patch (hidden while build tools are active)
+const zoneTip = createZoneTip({
+  camera: cam.camera,
+  domElement: renderer.domElement,
+  getState: () => ({ districts, growth }),
+  pick: cityFx.pickZone,
+});
+
 const state = {
   net,
   buildings: () => buildings.spots,
@@ -427,7 +437,7 @@ function stepSim(dt) {
   growthTick(growth, dem, net, graph, fleet, econ, dt, {
     onGrow,
     onBud,
-    onTick: () => { cityFx.updateBars(districts); },
+    onTick: () => { cityFx.updateBars(districts); zoneTip.refresh(); },
   }, service.stations);
   demandTick(dem, net, graph, fleet, dt);
   // roadside service (fuel.md F2): low-fuel reroute + refuel completions —

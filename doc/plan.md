@@ -489,6 +489,13 @@ its meter — the pressure **buds a brand-new district** nearby
   full Chromium (`channel: 'chromium'`, `--disable-dev-shm-usage`) and polls
   for sim events instead of fixed wall-clock waits.)*
 
+**Play-test revision (2026-12-28, owner feedback):** growth no longer
+marches toward the busiest anchor — `chooseCell` is shape-weighted (compact
+blobs; 1×3 / L-shapes allowed, strips unlikely) and `findBudSite` spawns
+buds at a random site ≥ 5 lattice cells (200 m) from EVERY district,
+relaxing stepwise when crowded. Details + checklist in
+[growth.md](growth.md) "Play-test revisions"; `test/growth.test.mjs` §12/§13.
+
 
 
 - **`js/core/growth.js` (new, pure JS, `test/growth.test.mjs`)** — every 2 s

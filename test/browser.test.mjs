@@ -193,8 +193,15 @@ try {
   await page.screenshot({ path: 'test/shots/3-traffic.png' });
 
   // 6. M1.5 speech bubbles: unrouted demand shows waiting cars + destination
-  //    bubbles; highway through-traffic keeps the fleet busy
-  const waitingCars = await page.evaluate(() => window.__game.dem.waitingCars.length);
+  //    bubbles; highway through-traffic keeps the fleet busy. The waiting
+  //    queue accrues with portal spawns — poll for it (headless sim runs
+  //    well below real time, so a single read can race the first spawn).
+  let waitingCars = 0;
+  for (let i = 0; i < 40; i++) {
+    await page.waitForTimeout(500);
+    waitingCars = await page.evaluate(() => window.__game.dem.waitingCars.length);
+    if (waitingCars > 0) break;
+  }
   check('waiting demand rendered as parked cars', waitingCars > 0);
   const bub = await page.evaluate(() => window.__game.bubbles.activeCount());
   check('speech bubbles visible above waiting cars', bub > 0);
@@ -401,7 +408,9 @@ try {
   await page.screenshot({ path: 'test/shots/8-bud.png' });
 
   // 10. autosave → reload → restore: the session persisted to localStorage
-  //     comes back exactly (the reload drops ?seed= so the autosave applies)
+  //     comes back exactly (the reload drops ?seed= so the autosave applies).
+  //     Save EXPLICITLY after freezing — the periodic 10 s autosave can be
+  //     stale by a car-despawn window and flake the count comparison.
   await page.evaluate(() => window.__game.setTimeScale(0)); // freeze; counts must match
   const pre = await page.evaluate(() => ({
     segs: window.__game.net.segments.size,
@@ -409,6 +418,7 @@ try {
     budget: window.__game.econ.budget,
     list: window.__game.districts.list.length,
   }));
+  await page.evaluate(() => window.__game.saveGame());
   await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'networkidle' });
   await page.waitForTimeout(2500);
   const post = await page.evaluate(() => ({
@@ -421,6 +431,10 @@ try {
   check('autosave restores the session on reload (incl. budded districts)',
     post.restored === true && post.segs === pre.segs && post.fleet === pre.fleet
       && post.budget === pre.budget && post.list === pre.list);
+  if (!(post.restored === true && post.segs === pre.segs && post.fleet === pre.fleet
+      && post.budget === pre.budget && post.list === pre.list)) {
+    console.log(`    (autosave MISMATCH: pre=${JSON.stringify(pre)} post=${JSON.stringify(post)})`);
+  }
   console.log(`    (restored: segs=${post.segs}, fleet=${post.fleet}, budget=$${post.budget})`);
   await page.screenshot({ path: 'test/shots/7-restored.png' });
 
@@ -492,6 +506,9 @@ try {
   // 12. fuel F1 (doc/fuel.md): empty tanks strand driving cars on the
   //     roadside shoulder (never blocking the lane) with broken-car bubbles;
   //     topping the tanks back up wakes them through the regen path.
+  //     Towing (F3) would normally collect these cars, so the dispatch scan
+  //     is suspended for this section — the regen path stays testable.
+  await page.evaluate(() => { window.__game.service.portals = new Set(); });
   const drivingBefore = await page.evaluate(() => {
     const g = window.__game;
     let n = 0;
@@ -530,7 +547,9 @@ try {
   // top up the tanks (the 240 s trickle compressed) — the wake path resumes
   // the interrupted trips
   await page.evaluate(() => {
-    for (const c of window.__game.fleet.cars) if (c.mode === 'stranded') c.fuel = 1;
+    const g = window.__game;
+    g.service.portals = new Set(); // suspend dispatch + lift any tow gates
+    for (const c of g.fleet.cars) if (c.mode === 'stranded') { c.fuel = 1; c.towEnRoute = null; c.towT = null; }
   });
   let stillStranded = stranded.length;
   for (let i = 0; i < 20; i++) {
@@ -540,6 +559,54 @@ try {
     if (stillStranded === 0) break;
   }
   check('refuelled stranded cars resume their trips (regen wake path)', stillStranded === 0);
+
+  // 12b. F3 towing: with the portals restored, a freshly stranded car gets a
+  //      municipal tow dispatched (truck spawns at a portal, the car's regen
+  //      is gated off while the tow is en route). The city needs highway
+  //      access first — build one connector with the real validators, then
+  //      strand a driving car and poll for the dispatch.
+  await page.evaluate(() => { window.__game.service.portals = window.__game.dem.portals; });
+  const connected = await page.evaluate(async () => {
+    const g = window.__game;
+    const { addSegment, validateSegment } = await import('./js/core/roadgraph.js');
+    for (const d of g.districts.list) {
+      for (const key of g.net.anchors.get(d.name) ?? []) {
+        const n = g.graph.nodes.get(key);
+        if (!n) continue;
+        const b = { x: 260, z: n.z };
+        if (!validateSegment(g.net, { x: n.x, z: n.z }, b, 'street').ok) continue;
+        addSegment(g.net, { pts: [{ x: n.x, z: n.z }, b], type: 'street', costPaid: 0 });
+        g.rebuildNetwork(); // the same rebuild a real commit triggers
+        return { from: `${d.name}@${Math.round(n.x)},${Math.round(n.z)}` };
+      }
+    }
+    return null;
+  });
+  await page.evaluate(() => {
+    const g = window.__game;
+    for (const c of g.fleet.cars) if (c.mode === 'lane') { c.fuel = 0; break; }
+  });
+  let towCar = null;
+  for (let i = 0; i < 120; i++) {
+    await page.waitForTimeout(500);
+    towCar = await page.evaluate(() => {
+      const g = window.__game;
+      const car = g.fleet.cars.find((c) => c.mode === 'stranded' && c.towEnRoute);
+      return car ? { gated: true, truck: g.fleet.cars.some((c) => c.type === 'towTruck') } : null;
+    });
+    if (towCar) break;
+  }
+  check('a highway connector was built for the tow (12b setup)', !!connected);
+  check('a stranded car gets a municipal tow dispatched (F3)',
+    !!towCar && towCar.truck);
+  // clean up the 12b contract so §13 runs on a pristine world: the tow truck
+  // is ephemeral, the stranded car returns to the normal recovery pool
+  await page.evaluate(() => {
+    const g = window.__game;
+    g.fleet.cars = g.fleet.cars.filter((c) => c.type !== 'towTruck');
+    g.fleet.byId = new Map(g.fleet.cars.map((c) => [c.id, c]));
+    for (const c of g.fleet.cars) { c.towEnRoute = null; c.towT = null; }
+  });
 
   // 13. Fuel & Charge station (fuel.md F2): place one with the station tool
   //     next to a road, then force a car's tank low — it must reroute to the
@@ -594,11 +661,20 @@ try {
     check('station rendered in the scene', placed.rendered);
     await page.screenshot({ path: 'test/shots/11-station.png' });
 
-    // force a driving car low → it must reroute to the station. Headless runs
-    // the sim below real time — run at 4× and poll generously.
-    const fuelCarId = await page.evaluate(() => {
+    // force a driving car low → it must reroute to the station. The test
+    // roads attach to SEPARATE district components, so the car must be one
+    // that can actually route to the station; headless runs the sim below
+    // real time — run at 4× and poll generously.
+    const fuelCarId = await page.evaluate(async () => {
       const g = window.__game;
-      const car = g.fleet.cars.find((c) => c.mode === 'lane');
+      const { findRoute } = await import('./js/core/pathfinding.js');
+      const st0 = g.service.stations[g.service.stations.length - 1];
+      const anchorKey = g.net.anchors.get(st0.name)[0];
+      const car = g.fleet.cars.find((c) => {
+        if (c.mode !== 'lane' || c.service) return false; // never a tow truck
+        const e = g.graph.edges.get(c.edgeId);
+        return e && !!findRoute(g.graph, c.veh, e.to, anchorKey);
+      });
       car.fuel = 0.24; // below FUEL_LOW, enough range to reach the station
       g.setTimeScale(4);
       return car.id;

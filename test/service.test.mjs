@@ -12,7 +12,7 @@ import { createDemand, seedResidents } from '../js/core/demand.js';
 import { captureGame, applyGame } from '../js/core/savegame.js';
 import {
   createService, canPlaceStation, placeStation, removeStation, stationHolders, stationLoad,
-  nearestStation, serviceTick, serviceFuelArrive, slotPose, serviceRate,
+  nearestStation, serviceTick, serviceFuelArrive, serviceTowArrive, slotPose, serviceRate,
   STATION_COST, SLOTS, CHARGE_S, REFUEL_S,
 } from '../js/core/service.js';
 import { findRoute } from '../js/core/pathfinding.js';
@@ -311,6 +311,193 @@ const clearDriving = () => {
   }
   check('a car en route to a removed station still completes its trip', resumed);
   check('no fee was paid for the vanished station', econ.fuelEarned === feeBefore);
+}
+
+// --- 9. towing (fuel.md F3): strand → municipal tow → hitch → station drop ----
+// A dedicated world: highway with two portal anchors, a district, a connector
+// from the district ring to the highway, and one station beside the connector.
+{
+  const towMap = {
+    extraAnchors: [
+      { name: 'Highway North', anchors: [{ x: 220, z: -150 }] },
+      { name: 'Highway South', anchors: [{ x: 220, z: 150 }] },
+    ],
+    districtSeeds: [
+      { name: 'A', type: 'housing', color: 1, cells: [[0, 0]] },
+    ],
+    demand: [],
+    lines: [{ a: { x: 220, z: -150 }, b: { x: 220, z: 150 }, type: 'highway', locked: true }],
+  };
+  const treg = createDistricts(towMap);
+  const tnet = createNetwork();
+  buildFromLines(tnet, [...treg.lines, ...towMap.lines]);
+  ensureAnchors(tnet, [...treg.anchorHolders(), ...towMap.extraAnchors]);
+  // the player's highway access: a street from A's east ring to the highway
+  addSegment(tnet, { pts: [{ x: 60, z: 20 }, { x: 220, z: 20 }], type: 'street', costPaid: 0 });
+  let tgraph = buildGraph(tnet);
+  const tecon = createEconomy(STATION_COST + 5000);
+  const tfleet = createFleet();
+  const tdem = createDemand(towMap, treg);
+  const tservice = createService();
+  tservice.portals = tdem.portals;
+  const tst = placeStation(tservice, tnet, 190, 38, { x: 190, z: 20 });
+  tgraph = buildGraph(tnet);
+
+  const tstep = (hooks = {}) => {
+    serviceTick(tservice, tfleet, tgraph, tnet, tecon, 1 / 30);
+    trafficStep(tfleet, tgraph, 1 / 30, {
+      onArrive: () => {},
+      onFuelArrive: (c, edge, lane) => serviceFuelArrive(tservice, tfleet, c, edge, lane),
+      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, c, edge, lane),
+      fuelRegen: 'limp',
+      ...hooks,
+    });
+  };
+
+  // a resident drives out of A toward the station and runs dry mid-street
+  const aKeys = tnet.anchors.get('A');
+  const toStation = findRoute(tgraph, VEHICLE_TYPES.cityCar, aKeys[1], tnet.anchors.get(tst.name)[0]);
+  const car = spawnCar(tfleet, tgraph, 'cityCar', toStation.edges, toStation.freeFlowTime,
+    aKeys[1], tnet.anchors.get(tst.name)[0]);
+  car.originDistrict = 'A';
+  car.destDistrict = 'B';
+  car.destNode = aKeys[0]; // the ORIGINAL destination is back in the city
+  car.fuel = 0;
+  tstep(); // strands (serviceTick ran first — the dispatch comes next tick)
+  check('test setup: the car stranded on the shoulder', car.mode === 'stranded'
+    && car.parkEdgeId != null);
+  tstep(); // dispatch scan sends the municipal tow
+  const truck = tfleet.cars.find((c) => c.type === 'towTruck');
+  check('a municipal tow spawned at a portal', !!truck && truck.service?.role === 'tow'
+    && truck.destNode === car.parkNode);
+  check('the stranded car is gated off the regen (tow en route)', car.towEnRoute === true);
+  const fuelAtDispatch = car.fuel;
+  tstep(); // a step of sim time — the gate must keep the tank empty
+  check('no limp-charge while the tow is en route', car.mode === 'stranded' && car.fuel === fuelAtDispatch);
+
+  // drive the contract to the pickup (the truck may already stand at the
+  // station anchor when it hitches — hitch and drop are one tick apart)
+  let hitched = null;
+  for (let i = 0; i < 2000 && !hitched; i++) {
+    tstep();
+    const t = tfleet.cars.find((c) => c.type === 'towTruck' && c.service?.cargo);
+    if (t) hitched = t;
+  }
+  check('the tow hitched the stranded car (it despawned into the cargo)',
+    !!hitched && !tfleet.cars.includes(car) && hitched.service.cargo.id === car.id);
+  check('the tow heads for the nearest station (already at its anchor)',
+    hitched && hitched.destNode === tnet.anchors.get(tst.name)[0]);
+
+  // ... and the drop
+  let dropped = null;
+  for (let i = 0; i < 2000 && !dropped; i++) {
+    tstep();
+    dropped = tfleet.cars.find((c) => c.id === car.id);
+  }
+  check('the cargo re-entered at the station curb', !!dropped && dropped.mode === 'parked'
+    && dropped.fuelStop === tst.id && dropped.refuelDestNode === car.destNode);
+  check('the truck despawned at the drop', !tfleet.cars.some((c) => c.type === 'towTruck'));
+  const dropDX = Math.abs(dropped.x - tst.anchorPt.x);
+  const dropDZ = Math.abs(dropped.z - tst.anchorPt.z);
+  check('the car sits beside the station frontage', Math.max(dropDX, dropDZ) < 12);
+
+  // the rest is the existing refuel chain: served → fee → tank full → resume
+  // the ORIGINAL trip (which loops back into the city)
+  let resumed = false;
+  for (let i = 0; i < 1200 && !resumed; i++) {
+    tstep();
+    resumed = dropped.mode === 'lane' && dropped.refuelDestNode == null
+      && dropped.fuelStop == null && dropped.destNode === car.destNode;
+  }
+  check('the towed car was served, paid the fee and resumed its original trip',
+    resumed && dropped.fuel > 0.9);
+  check('the station counted the delivered customer', tst.served >= 1 && tecon.fuelEarned >= 6);
+}
+
+// --- 10. towing with NO station: the portal drop (trip ends, no fare) ---------
+{
+  const towMap = {
+    extraAnchors: [
+      { name: 'Highway North', anchors: [{ x: 220, z: -150 }] },
+      { name: 'Highway South', anchors: [{ x: 220, z: 150 }] },
+    ],
+    districtSeeds: [{ name: 'A', type: 'housing', color: 1, cells: [[0, 0]] }],
+    demand: [],
+    lines: [{ a: { x: 220, z: -150 }, b: { x: 220, z: 150 }, type: 'highway', locked: true }],
+  };
+  const treg = createDistricts(towMap);
+  const tnet = createNetwork();
+  buildFromLines(tnet, [...treg.lines, ...towMap.lines]);
+  ensureAnchors(tnet, [...treg.anchorHolders(), ...towMap.extraAnchors]);
+  addSegment(tnet, { pts: [{ x: 60, z: 20 }, { x: 220, z: 20 }], type: 'street', costPaid: 0 });
+  const tgraph = buildGraph(tnet);
+  const tecon = createEconomy(1000);
+  const tfleet = createFleet();
+  const tdem = createDemand(towMap, treg);
+  const tservice = createService();
+  tservice.portals = tdem.portals;
+
+  const tstep = () => {
+    serviceTick(tservice, tfleet, tgraph, tnet, tecon, 1 / 30);
+    trafficStep(tfleet, tgraph, 1 / 30, {
+      onArrive: () => {},
+      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, c, edge, lane),
+      fuelRegen: true, // the stationless fail-safe (the tow normally wins the race)
+    });
+  };
+
+  const aKeys = tnet.anchors.get('A');
+  const route = findRoute(tgraph, VEHICLE_TYPES.cityCar, aKeys[1], aKeys[0]);
+  const car = spawnCar(tfleet, tgraph, 'cityCar', route.edges, route.freeFlowTime, aKeys[1], aKeys[0]);
+  car.originDistrict = 'A';
+  car.destDistrict = null;
+  car.fuel = 0;
+  tstep();
+  check('test setup: stranded with no station on the map', car.mode === 'stranded');
+  let done = false;
+  for (let i = 0; i < 3000 && !done; i++) {
+    tstep();
+    done = !tfleet.cars.some((c) => c.type === 'towTruck')
+      && !tfleet.cars.includes(car)
+      && !tfleet.cars.some((c) => c.mode === 'stranded');
+  }
+  check('with no station the tow delivers the car to a portal (both despawn)', done);
+}
+
+// --- 11. unreachable strand: no dispatch, no regen gate (fail-safe intact) ----
+{
+  const towMap = {
+    extraAnchors: [{ name: 'Highway North', anchors: [{ x: 220, z: -150 }] }],
+    districtSeeds: [{ name: 'A', type: 'housing', color: 1, cells: [[0, 0]] }],
+    demand: [],
+    lines: [{ a: { x: 220, z: -150 }, b: { x: 220, z: 150 }, type: 'highway', locked: true }],
+  };
+  const treg = createDistricts(towMap);
+  const tnet = createNetwork();
+  buildFromLines(tnet, [...treg.lines, ...towMap.lines]);
+  ensureAnchors(tnet, [...treg.anchorHolders(), ...towMap.extraAnchors]);
+  const tgraph = buildGraph(tnet);
+  const tfleet = createFleet();
+  const tdem = createDemand(towMap, treg);
+  const tservice = createService();
+  tservice.portals = tdem.portals;
+  const aKeys = tnet.anchors.get('A');
+  const route = findRoute(tgraph, VEHICLE_TYPES.cityCar, aKeys[1], aKeys[0]);
+  const car = spawnCar(tfleet, tgraph, 'cityCar', route.edges, route.freeFlowTime, aKeys[1], aKeys[0]);
+  car.fuel = 0;
+  trafficStep(tfleet, tgraph, 1 / 30, { onArrive: () => {} });
+  check('test setup: stranded in a disconnected city', car.mode === 'stranded');
+  serviceTick(tservice, tfleet, tgraph, tnet, createEconomy(0), 1 / 30);
+  check('no truck spawned (nothing can reach the car)',
+    !tfleet.cars.some((c) => c.type === 'towTruck'));
+  check('the car is NOT regen-gated (the fail-safe keeps applying)',
+    car.towEnRoute == null);
+  // and the full fail-safe still wakes it (fuelRegen true, no station)
+  for (let i = 0; i < 60 * 260; i++) {
+    if (car.mode !== 'stranded') break;
+    trafficStep(tfleet, tgraph, 1 / 30, { onArrive: () => {}, fuelRegen: true });
+  }
+  check('the unreachable car still recovers via the fail-safe', car.mode === 'lane');
 }
 
 console.log(failures ? `\n${failures} failure(s)` : '\nAll service tests passed.');

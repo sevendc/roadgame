@@ -36,6 +36,14 @@ export const VEHICLE_TYPES = {
     maxSpeed: 11.1, accel: 0.8, brake: 1.6, fare: 55, dirtPenalty: 10,
     colors: [0x8a3d3d, 0x3d5a8a],
   },
+  towTruck: {
+    // service vehicle (fuel.md F3): runs the municipal tow. No fare, and the
+    // fuel drain skips service cars — the huge range is the belt-and-braces
+    // second line of defense against stranding a tow itself.
+    key: 'towTruck', range: 1e9, name: 'Tow truck', length: 6.2, width: 2.2, h: 2.2, rideY: 1.3,
+    maxSpeed: 12.5, accel: 1.4, brake: 2.2, fare: 0, dirtPenalty: 3,
+    colors: [0xe8b93c, 0xd9534f],
+  },
 };
 
 export function pickVehicleType(weights, rand = Math.random) {

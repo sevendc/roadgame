@@ -28,9 +28,10 @@ import {
   projectPointPath, pathCum, pathLength, samplePath, smoothPath, dist, clamp,
 } from './math2d.js';
 import { isWater, height } from './terrain.js';
-import { parkCar, releaseCrossing, FUEL_LOW } from './traffic.js';
+import { parkCar, releaseCrossing, spawnCar, despawn, FUEL_LOW } from './traffic.js';
 import { earn } from './economy.js';
-import { ROAD_TYPES, roadWidth } from '../data/roads.js';
+import { ROAD_TYPES, roadWidth, laneOffset } from '../data/roads.js';
+import { VEHICLE_TYPES } from '../data/vehicles.js';
 
 export const STATION_COST = 1500;
 export const SLOTS = 3;        // concurrent refuelers per station (soft capacity)
@@ -45,7 +46,7 @@ export const REFUEL_FEE = {
 };
 
 export function createService(rng = Math.random) {
-  return { stations: [], nextId: 1, rng };
+  return { stations: [], nextId: 1, rng, portals: null };
 }
 
 // lot half-extents for the obstacle check (the 19 × 14 m lot + margin)
@@ -432,6 +433,16 @@ export function serviceTick(state, fleet, graph, net, econ, dt) {
     if (!pick) continue; // keep driving — the pump bubble is already showing
     insertFuelStop(car, pick.st, pick.anchorKey, pick.route);
   }
+  // 4. towing (fuel.md F3): dispatch the municipal fallback tow to stranded
+  //    cars (spawn at the nearest portal → the car's node). Unreachable cars
+  //    are not gated and retry on a cadence — silence otherwise (§8.5, no
+  //    fail state in this game).
+  for (const car of fleet.cars) {
+    if (car.mode !== 'stranded' || car.towEnRoute || car.service) continue;
+    if ((car.towT ?? 0) > fleet.simT) continue;
+    car.towT = fleet.simT + 10;
+    dispatchTow(state, fleet, graph, net, car);
+  }
 }
 
 // fees flow through economy.earn as kind 'fuel' income; returns the amount
@@ -439,4 +450,200 @@ function earnFee(econ, typeKey) {
   const amt = REFUEL_FEE[typeKey] ?? 10;
   earn(econ, amt, 'fuel');
   return amt;
+}
+
+// --- towing (F3, fuel.md §6) --------------------------------------------------------
+//
+// A car that ran dry strands on the shoulder; the municipal fallback tow (no
+// Service Depot exists until F4) spawns at the nearest highway portal, drives
+// to the car, HITCHES it (the car object despawns; its snapshot rides in
+// truck.service.cargo and the renderer draws it on the flatbed), and delivers
+// it: to the nearest reachable STATION (re-enters as a parked refuel-stop car
+// → fee → tank full → the original trip resumes) or, when no station can be
+// reached, to the nearest PORTAL (the trip ends, no fare — car and truck
+// despawn). The truck despawns at the drop either way; the dispatch scan
+// below sends a fresh one when another car strands.
+//
+// While a tow is en route the stranded car's fuel-regen is gated OFF
+// (car.towEnRoute, traffic.js regen pass) so the car cannot wake mid-contract.
+// Unreachable cars are NOT gated: the dispatch fails and the fail-safe regen
+// keeps applying until the network heals (fuel.md §8.5 — no fail state).
+// main.js assigns `service.portals` (the demand portal-name Set) at boot.
+
+// Send a tow for one stranded car. Returns true when a truck is on its way.
+export function dispatchTow(state, fleet, graph, net, car) {
+  const edge = graph.edges.get(car.parkEdgeId);
+  if (!edge || !state.portals?.size) return false;
+  // nearest portal anchor by euclidean distance
+  const cands = [];
+  for (const name of state.portals) {
+    for (const key of net.anchors.get(name) ?? []) {
+      const n = graph.nodes.get(key);
+      if (n) cands.push({ key, d: dist(car.x, n.x, car.z, n.z) });
+    }
+  }
+  cands.sort((a, b) => a.d - b.d);
+  for (const c of cands) {
+    const route = findRoute(graph, VEHICLE_TYPES.towTruck, c.key, edge.to);
+    if (!route) continue;
+    const truck = spawnCar(fleet, graph, 'towTruck', route.edges, route.freeFlowTime, c.key, edge.to);
+    if (!truck) continue; // portal entry blocked — try the next one
+    truck.service = { role: 'tow', targetCarId: car.id, cargo: null, dropKind: null, dropStId: null };
+    car.towEnRoute = true;
+    return true;
+  }
+  return false;
+}
+
+// Phase A arrival hook for service vehicles: pickup (no cargo yet) or drop.
+export function serviceTowArrive(state, fleet, graph, net, truck, edge, lane) {
+  if (truck.service?.cargo) dropCargo(state, fleet, graph, net, truck, edge, lane);
+  else hitchCar(state, fleet, graph, net, truck, edge, lane);
+}
+
+// The truck stands at the end of `edge`; continue with a fresh leg.
+function insertTruckRoute(truck, edge, r) {
+  truck.route = [edge.id, ...r.edges];
+  truck.edgeIdx = 0;
+}
+
+function hitchCar(state, fleet, graph, net, truck, edge, lane) {
+  const target = fleet.byId.get(truck.service.targetCarId);
+  const reject = !target || target.mode !== 'stranded' || target.parkNode !== edge.to;
+  if (reject) {
+    if (typeof process !== 'undefined' && process.env?.TOW_DEBUG) console.log('[hitchCar] REJECT');
+    // the car woke up, was served, or the network changed mid-drive — the
+    // contract is void; the dispatch scan re-sends while the car still needs
+    // a tow (the regen gate is lifted with the flag)
+    if (target) target.towEnRoute = null;
+    despawn(fleet, truck);
+    return;
+  }
+  // hitch: the stranded car object despawns; the snapshot keeps the ORIGINAL
+  // trip (a low-fuel reroute's parked destination wins over the stop node)
+  const cargo = {
+    id: target.id, type: target.type, color: target.color, veh: target.veh,
+    destNode: target.refuelDestNode ?? target.destNode,
+    originNode: target.originNode,
+    originDistrict: target.originDistrict,
+    destDistrict: target.destDistrict,
+    exitTrip: target.exitTrip,
+    freeFlowTime: target.freeFlowTime,
+  };
+  despawn(fleet, target);
+  truck.service.cargo = cargo;
+  // deliver to the nearest station with a route, else the nearest portal
+  const drops = [];
+  for (const st of state.stations) {
+    const anchorKey = (net.anchors.get(st.name) ?? [])[0];
+    if (!anchorKey) continue;
+    // a null route just means the truck already stands at the anchor (the
+    // station is right here) — an immediate drop is valid
+    const r = anchorKey === edge.to
+      ? { edges: [], freeFlowTime: 0 }
+      : findRoute(graph, truck.veh, edge.to, anchorKey);
+    if (r) drops.push({ st, anchorKey, d: dist(truck.x, st.x, truck.z, st.z), r });
+  }
+  drops.sort((a, b) => a.d - b.d);
+  if (drops.length) {
+    truck.service.dropKind = 'station';
+    truck.service.dropStId = drops[0].st.id;
+    truck.destNode = drops[0].anchorKey;
+    insertTruckRoute(truck, edge, drops[0].r);
+    return;
+  }
+  const portal = nearestPortalDrop(state, graph, net, edge.to);
+  if (portal) {
+    truck.service.dropKind = 'portal';
+    truck.destNode = portal.key;
+    insertTruckRoute(truck, edge, portal.r);
+    return;
+  }
+  // nothing reachable from here (should be rare): put the car back on the
+  // shoulder and void the contract — the scan re-dispatches later
+  restrandCargo(fleet, cargo, edge, lane);
+  despawn(fleet, truck);
+}
+
+// nearest portal with a route from `fromKey` (the no-station delivery target)
+function nearestPortalDrop(state, graph, net, fromKey) {
+  const n0 = graph.nodes.get(fromKey);
+  if (!n0) return null;
+  const out = [];
+  for (const name of state.portals ?? []) {
+    for (const key of net.anchors.get(name) ?? []) {
+      const n = graph.nodes.get(key);
+      if (!n) continue;
+      const r = key === fromKey
+        ? { edges: [], freeFlowTime: 0 }
+        : findRoute(graph, VEHICLE_TYPES.towTruck, fromKey, key);
+      if (r) out.push({ key, d: dist(n0.x, n.x, n0.z, n.z), r });
+    }
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out[0] ?? null;
+}
+
+// re-strand the cargo snapshot on the shoulder of `edge` (give-up fallback:
+// the car re-enters the normal stranded pool and the scan retries)
+function restrandCargo(fleet, cargo, edge, lane) {
+  const def = ROAD_TYPES[edge.type];
+  const maxStop = lane.length - (edge.stopOff ?? 3) - 2;
+  const stopS = Math.max(2, maxStop);
+  const r = samplePath(lane.pts, lane.cum, stopS);
+  const off = laneOffset(def, 0) + 1.6;
+  fleet.cars.push({
+    id: cargo.id, type: cargo.type, veh: cargo.veh, color: cargo.color,
+    route: [edge.id], edgeIdx: 0, edgeId: edge.id, laneIdx: 0,
+    mode: 'stranded',
+    parkEdgeId: edge.id, parkNode: edge.to, parkUntil: 0,
+    brokenT: 0, fuel: 0, towT: fleet.simT + 10,
+    originNode: cargo.originNode, originDistrict: cargo.originDistrict,
+    destNode: cargo.destNode, destDistrict: cargo.destDistrict,
+    exitTrip: cargo.exitTrip, freeFlowTime: cargo.freeFlowTime,
+    s: stopS, v: 0,
+    x: r.x + (-r.tz) * off, z: r.z + (r.tx) * off, hx: r.tx, hz: r.tz,
+    container: null, stuckT: 0, crossNode: null, movFrom: null, movKey: null,
+    conn: null, spawnT: fleet.simT,
+    bubble: { kind: 'broken', until: fleet.simT + 2.4 },
+  });
+  fleet.byId.set(cargo.id, fleet.cars.at(-1));
+}
+
+// The truck arrived at the drop with a hitched car: re-spawn it at a station
+// curb (parked refuel-stop car — the service tick pays the fee and resumes
+// the trip) or despawn it at a portal (leave-town flow, no fare). The truck
+// despawns either way; F4's depot will manage a persistent fleet.
+function dropCargo(state, fleet, graph, net, truck, edge, lane) {
+  const cargo = truck.service.cargo;
+  if (truck.service.dropKind === 'station') {
+    const st = state.stations.find((s) => s.id === truck.service.dropStId);
+    if (st) {
+      const def = ROAD_TYPES[edge.type];
+      const maxStop = lane.length - (edge.stopOff ?? 3) - 2;
+      const stopS = Math.max(2, maxStop);
+      const r = samplePath(lane.pts, lane.cum, stopS);
+      const off = laneOffset(def, 0) + 1.6;
+      fleet.cars.push({
+        id: cargo.id, type: cargo.type, veh: cargo.veh, color: cargo.color,
+        route: [edge.id], edgeIdx: 0, edgeId: edge.id, laneIdx: 0,
+        mode: 'parked',
+        parkEdgeId: edge.id, parkNode: edge.to, parkUntil: fleet.simT + 1,
+        // the refuel stop is pre-inserted: the service tick serves the car on
+        // the next tick (fee → tank full → resume the ORIGINAL trip)
+        fuelStop: st.id, refuelDestNode: cargo.destNode,
+        fuel: 0, towT: null,
+        originNode: cargo.originNode, originDistrict: cargo.originDistrict,
+        destNode: cargo.destNode, destDistrict: cargo.destDistrict,
+        exitTrip: cargo.exitTrip, freeFlowTime: cargo.freeFlowTime,
+        s: stopS, v: 0,
+        x: r.x + (-r.tz) * off, z: r.z + (r.tx) * off, hx: r.tx, hz: r.tz,
+        container: null, stuckT: 0, crossNode: null, movFrom: null, movKey: null,
+        conn: null, spawnT: fleet.simT,
+      });
+      fleet.byId.set(cargo.id, fleet.cars.at(-1));
+    }
+  }
+  // portal drop (or the station vanished mid-drive): the trip ends, no fare
+  despawn(fleet, truck);
 }

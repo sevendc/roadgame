@@ -21,7 +21,7 @@ import { setFlatZones } from './core/terrain.js';
 import { mulberry32 } from './core/math2d.js';
 import { createFleet, trafficStep, repairFleet } from './core/traffic.js';
 import { createDemand, demandTick, seedResidents, refreshDemand } from './core/demand.js';
-import { createService, serviceTick, serviceFuelArrive, stationHolders, placeStation, removeStation, stationAt, canPlaceStation, STATION_COST } from './core/service.js';
+import { createService, serviceTick, serviceFuelArrive, serviceTowArrive, stationHolders, placeStation, removeStation, stationAt, canPlaceStation, STATION_COST } from './core/service.js';
 import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime, charge, refund } from './core/economy.js';
 import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.js';
 
@@ -80,6 +80,9 @@ const fleet = createFleet();
 const dem = createDemand(map, districts);
 // roadside service (fuel.md F2): player-placed Fuel & Charge stations
 const service = createService(mulberry32(seed ^ 0x2f1b3a7d));
+// towing (fuel.md F3): the municipal fallback tow spawns at the highway
+// portals — the demand portal-name set marks them
+service.portals = dem.portals;
 // growth engine (G2): delivered arrivals make districts annex adjacent cells
 const growth = createGrowth(districts, mulberry32(seed ^ 0x9e3779b9));
 // restore the saved session (if any) — segments with stable ids, districts,
@@ -325,6 +328,7 @@ window.__game = {
   inspector,
   service,
   stationRenderer,
+  rebuildNetwork, // test handle: rebuild graph + renderers after raw net edits
   camera: cam.camera,
   controls: cam.controls,
   cityFx,
@@ -411,6 +415,9 @@ function stepSim(dt) {
     onArrive: (car) => { onTrip(econ, car, fleet.simT); },
     // a car arriving at its refuel stop parks there instead of paying a fare
     onFuelArrive: (car, edge, lane) => { serviceFuelArrive(service, fleet, car, edge, lane); },
+    // a service vehicle (F3 tow truck) arriving at its contract node: hitch
+    // the stranded car or drop the cargo (station curb / portal)
+    onServiceArrive: (car, edge, lane) => { serviceTowArrive(service, fleet, graph, net, car, edge, lane); },
     onBlocked: () => {},
     // stranded-car recovery mode (fuel.md F1/F2): full trickle-charge fail-safe
     // while NO station exists; once one does, a stranded car charges only a

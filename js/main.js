@@ -22,7 +22,7 @@ import { setFlatZones } from './core/terrain.js';
 import { mulberry32 } from './core/math2d.js';
 import { createFleet, trafficStep, repairFleet } from './core/traffic.js';
 import { createDemand, demandTick, seedResidents, refreshDemand } from './core/demand.js';
-import { createService, serviceTick, serviceFuelArrive, serviceTowArrive, stationHolders, placeStation, removeStation, stationAt, canPlaceStation, STATION_COST } from './core/service.js';
+import { createService, serviceTick, serviceFuelArrive, serviceTowArrive, stationHolders, placeStation, placeDepot, removeStation, stationAt, canPlaceStation, STATION_COST, DEPOT_COST } from './core/service.js';
 import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime, charge, refund } from './core/economy.js';
 import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.js';
 
@@ -279,24 +279,40 @@ const state = {
     hud,
     // Select-mode left clicks pick cars (inspector.md I1)
     onSelectClick: (e) => inspector.pickAt(e),
-    // Station-tool clicks place a Fuel & Charge station (fuel.md F2)
-    onStationClick: (p) => {
+    // Lot-tool clicks (fuel.md F2/F4): the Fuel & Charge station and — once
+    // unlocked by the first station — the Service Depot
+    onStationClick: (p, tool) => {
+      if (tool === 'depot' && !service.depotUnlocked) {
+        hud.toast('The Service Depot unlocks with your first ⛽ Station');
+        return;
+      }
       const v = canPlaceStation(net, p.x, p.z, state.buildings());
       if (!v.ok) { hud.toast(v.reason); return; }
-      if (!charge(econ, STATION_COST)) { hud.toast('Not enough budget'); return; }
-      const st = placeStation(service, net, p.x, p.z, v.anchorPt);
+      const cost = tool === 'depot' ? DEPOT_COST : STATION_COST;
+      if (!charge(econ, cost)) { hud.toast('Not enough budget'); return; }
+      const st = tool === 'depot'
+        ? placeDepot(service, net, p.x, p.z, v.anchorPt)
+        : placeStation(service, net, p.x, p.z, v.anchorPt);
       st.bornT = fleet.simT; // service-rate window starts at placement
+      hud.setDepotUnlocked(true); // F4: any station unlocks the depot tool
       rebuildNetwork();
       stationRenderer.sync(service.stations, net);
-      hud.toast(`${st.name} built — drivers can refuel here ($${STATION_COST})`, false);
+      if (tool === 'depot') {
+        hud.toast(`${st.name} built — your tows earn $25 each ($${DEPOT_COST})`, false);
+      } else {
+        hud.toast(`${st.name} built — drivers can refuel here ($${STATION_COST})`, false);
+        if (service.stations.filter((s) => s.kind === 'fuel').length === 1) {
+          hud.toast('🔧 Service Depot unlocked — place it to earn tow fees', false);
+        }
+      }
     },
-    // a bulldoze click on a station lot removes it (fuel.md F5, 30% refund);
-    // returning true tells the tool the lot — not the road — was dozed
+    // a bulldoze click on a lot removes the station/depot (fuel.md F5, 30%
+    // refund); returning true tells the tool the lot — not the road — was dozed
     onStationDoze: (p) => {
       const st = stationAt(service, p.x, p.z);
       if (!st) return false;
       removeStation(service, net, st.id);
-      const back = Math.round(STATION_COST * 0.3);
+      const back = Math.round(st.costPaid * 0.3);
       refund(econ, back);
       rebuildNetwork();
       stationRenderer.sync(service.stations, net);
@@ -309,6 +325,8 @@ const state = {
   });
 // the HUD Undo/Done buttons back up Esc/Backspace on touch screens and trackpads
 hud.setBuildActions(() => build.undo(), () => build.cancel());
+// F4: the Depot tool greys out until the first station was ever placed
+hud.setDepotUnlocked(service.depotUnlocked);
 
 // start with the street tool so the first left-drag draws a road
 hud.setTool('street');
@@ -419,9 +437,10 @@ function stepSim(dt) {
     onArrive: (car) => { onTrip(econ, car, fleet.simT); },
     // a car arriving at its refuel stop parks there instead of paying a fare
     onFuelArrive: (car, edge, lane) => { serviceFuelArrive(service, fleet, car, edge, lane); },
-    // a service vehicle (F3 tow truck) arriving at its contract node: hitch
-    // the stranded car or drop the cargo (station curb / portal)
-    onServiceArrive: (car, edge, lane) => { serviceTowArrive(service, fleet, graph, net, car, edge, lane); },
+    // a service vehicle (F3/F4 tow truck) arriving at its contract node: hitch
+    // the stranded car or drop the cargo (station curb / portal) — the econ
+    // pays the F4 depot tow fee on completed contracts
+    onServiceArrive: (car, edge, lane) => { serviceTowArrive(service, fleet, graph, net, econ, car, edge, lane); },
     onBlocked: () => {},
     // stranded-car recovery mode (fuel.md F1/F2): full trickle-charge fail-safe
     // while NO station exists; once one does, a stranded car charges only a

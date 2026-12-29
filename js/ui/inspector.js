@@ -185,8 +185,18 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
     if (sel.kind === 'station') {
       followBtn.style.display = 'none';
       const s = obj;
-      const load = stationLoad(st.service, s, st.fleet);
       const rate = serviceRate(s, st.fleet.simT);
+      if (s.kind === 'depot') {
+        // F4: the Service Depot — tows served / tow fees earned / trucks in
+        plateEl.textContent = `🔧 ${s.name}`;
+        typeEl.innerHTML = 'Service Depot';
+        stateEl.textContent = `Tows served: ${s.served} · money made: $${s.earned}`;
+        fuelEl.textContent = `Rate: ${rate.toFixed(1)} tows/h · trucks ready: ${s.ready ?? 0}/1`;
+        routeEl.textContent = `Open for ${fmtTime(st.fleet.simT - (s.bornT || st.fleet.simT))}`;
+        tripEl.textContent = '';
+        return;
+      }
+      const load = stationLoad(st.service, s, st.fleet);
       plateEl.textContent = `⛽ ${s.name}`;
       typeEl.innerHTML = 'Fuel &amp; Charge station';
       stateEl.textContent = `Customers served: ${s.served} · money made: $${s.earned}`;

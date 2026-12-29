@@ -1,13 +1,13 @@
-// Fuel & Charge station renderer (fuel.md F2): builds a THREE.Group per
-// player-placed station from the pure part spec in houses.js
-// (createGasStation), plus a small label sprite. Stations are rare (a few
-// per map), so plain meshes per part are fine — no instancing pools needed.
+// Fuel & Charge station + Service Depot renderer (fuel.md F2/F4): builds a
+// THREE.Group per player-placed lot from the pure part specs in houses.js
+// (createGasStation / createDepot), plus a small label sprite. Lots are rare
+// (a few per map), so plain meshes per part are fine — no instancing pools.
 
 import * as THREE from 'three';
 import { groundHeight } from '../core/terrain.js';
 import { projectPointPath } from '../core/math2d.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
-import { createGasStation } from './houses.js';
+import { createGasStation, createDepot } from './houses.js';
 import { ribbonGeometry } from './citymesh.js';
 
 const LABEL_SCALE = 7;
@@ -84,6 +84,14 @@ export function createStationRenderer(scene) {
   const groups = new Map(); // station id → { group, drive }
   let specCache = null;
 
+  // part spec per lot kind (depots share the same renderer; fuel.md F4)
+  function specFor(kind) {
+    if (!specCache) specCache = { fuel: createGasStation(1), depot: createDepot(1) };
+    return specCache[kind === 'depot' ? 'depot' : 'fuel'];
+  }
+  // the label icon: pump for stations, wrench for the depot
+  const ICON = { fuel: '⛽', depot: '🔧' };
+
   // the road the driveway splits (nearest segment to the driveway anchor)
   function roadAt(net, pt) {
     if (!net || !pt) return null;
@@ -96,8 +104,7 @@ export function createStationRenderer(scene) {
   }
 
   function build(st, net) {
-    if (!specCache) specCache = createGasStation(1); // stations look alike (v1)
-    const spec = specCache;
+    const spec = specFor(st.kind);
     const g = new THREE.Group();
     // face the driveway (the anchor point on the road)
     const angle = Math.atan2(st.anchorPt.x - st.x, st.anchorPt.z - st.z);
@@ -151,7 +158,7 @@ export function createStationRenderer(scene) {
     plinth.position.set(0, (plinthTop + plinthBottom) / 2, 0);
     plinth.receiveShadow = true;
     g.add(plinth);
-    const label = makeLabel(`⛽ ${st.name}`);
+    const label = makeLabel(`${ICON[st.kind] ?? '⛽'} ${st.name}`);
     label.position.set(0, 9.5, 0);
     g.add(label);
     // paved driveway: an asphalt ribbon from the lot front to the road

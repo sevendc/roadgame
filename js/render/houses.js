@@ -501,6 +501,58 @@ export function createGasStation(seed) {
   return { parts, footprint: { w: W, l: L } };
 }
 
+// Service Depot (fuel.md F4, player-placed): the tow-truck garage. A wide
+// industrial box with two roll-up doors facing the street (the idle truck
+// lives "inside" — dispatchTow spawns it at the driveway anchor), a small
+// office with a glass door, a roof beacon, and a tall sign. Same pure part
+// spec + 19 × 14 m footprint as the station; stations.js places it.
+export function createDepot(seed) {
+  const rng = mulberry32((seed ^ 0x7c4dd3a9) >>> 0);
+  const parts = [];
+  const W = 19, L = 14; // lot extents (x = along the street, z = depth)
+  const WALL = pick([0x9aa2ab, 0xa89e90, 0x8d99a6], rng);   // industrial grays
+  const TRIM = 0x6f7880;
+  const ACCENT = pick([0xe8b93c, 0xd9534f, 0x3563a8], rng); // service livery
+
+  // apron slab — asphalt forecourt + the truck's way in and out
+  parts.push(P('box', 'asphalt', [0, 0.06, 0], [W, 0.12, L]));
+
+  // main garage box at the back: 13 wide, 8 deep, 4.6 tall, flat roof
+  const gw = 13, gl = 8, gh = 4.6, gz = -L / 2 + gl / 2 + 0.6;
+  parts.push(P('box', 'wall', [0, gh / 2, gz], [gw, gh, gl], { color: WALL }));
+  parts.push(P('box', 'trim', [0, gh + 0.18, gz], [gw + 0.5, 0.36, gl + 0.5], { color: TRIM }));
+  parts.push(P('box', 'roof', [0, gh + 0.42, gz], [gw + 0.9, 0.24, gl + 0.9], { color: ACCENT }));
+  // roof beacon — the amber service light, visible across the map
+  parts.push(P('box', 'lit', [gw / 2 - 1.4, gh + 1.05, gz + gl / 2 - 1.4], [0.6, 0.5, 0.6]));
+
+  // two roll-up doors on the street face (+z): light panels in dark frames
+  for (const dx of [-3.2, 3.2]) {
+    parts.push(P('box', 'trim', [dx, gh / 2 - 0.1, gz + gl / 2 + 0.06], [4.2, 4, 0.12], { color: 0x3f464e }));
+    parts.push(P('box', 'door', [dx, gh / 2 - 0.1, gz + gl / 2 + 0.16], [3.6, 3.5, 0.1], { color: 0xb8c0c8 }));
+    // horizontal door ribs
+    for (let r = 0; r < 4; r++) {
+      parts.push(P('box', 'trim', [dx, 0.85 + r * 0.85, gz + gl / 2 + 0.23], [3.6, 0.08, 0.06], { color: 0x8d959c }));
+    }
+  }
+  // garage wall stripe (service livery band along the front)
+  parts.push(P('box', 'trim', [0, 0.55, gz + gl / 2 + 0.06], [gw, 0.5, 0.1], { color: ACCENT }));
+
+  // small office box on the right side, street-facing glass door
+  const ow = 4.6, ol = 4.2, oh = 3;
+  parts.push(P('box', 'wall', [W / 2 - ow / 2 - 0.4, oh / 2, -L / 2 + ol / 2 + 0.6], [ow, oh, ol], { color: WALL }));
+  parts.push(P('box', 'roof', [W / 2 - ow / 2 - 0.4, oh + 0.18, -L / 2 + ol / 2 + 0.6], [ow + 0.5, 0.2, ol + 0.5], { color: TRIM }));
+  parts.push(P('box', 'glass', [W / 2 - ow / 2 - 0.4, 1.1, -L / 2 + ol + 0.62], [1.6, 1.4, 0.08]));
+  parts.push(P('box', 'door', [W / 2 - ow - 0.2, 1.05, -L / 2 + ol + 0.62], [1.1, 2.1, 0.08]));
+
+  // tall sign near the street edge (mirrors the station's)
+  const signX = -W / 2 + 1.6;
+  parts.push(P('box', 'metal', [signX, 3, L / 2 - 1.4], [0.5, 6, 0.5], { color: 0x8f9aa8 }));
+  parts.push(P('box', 'wall', [signX, 6.6, L / 2 - 1.4], [3.2, 2.2, 0.4], { color: WALL }));
+  parts.push(P('box', 'lit', [signX, 6.6, L / 2 - 1.14], [2.6, 1.2, 0.1]));
+
+  return { parts, footprint: { w: W, l: L } };
+}
+
 // Convenience: pick a housing style from the seed (or an explicit style) and
 // size it from a width + height. Length is derived so callers only need two
 // dimensions.

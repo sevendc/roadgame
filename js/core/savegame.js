@@ -47,15 +47,19 @@ export function captureGame({ seed, districts, net, econ, fleet, dem, service = 
       name: d.name, type: d.type, color: d.color,
       cells: [...d.cells], meter: d.growth.meter, need: d.growth.need,
     })),
-    // player-placed Fuel & Charge stations (fuel.md F2): id/name/lot position
+    // player-placed Fuel & Charge stations + Service Depots (fuel.md F2/F4):
+    // id/name/lot position
     // + the driveway anchor point, so applyGame can re-register the anchors
     stations: service
-      ? service.stations.map((s) => ({ id: s.id, name: s.name, kind: s.kind, x: s.x, z: s.z, anchorPt: s.anchorPt, costPaid: s.costPaid, served: s.served ?? 0, earned: s.earned ?? 0, bornT: s.bornT ?? 0, log: s.log ?? [] }))
+      ? service.stations.map((s) => ({ id: s.id, name: s.name, kind: s.kind, x: s.x, z: s.z, anchorPt: s.anchorPt, costPaid: s.costPaid, served: s.served ?? 0, earned: s.earned ?? 0, bornT: s.bornT ?? 0, log: s.log ?? [], ready: s.kind === 'depot' ? (s.ready ?? 1) : undefined }))
       : [],
+    // F4: the depot unlock is permanent once earned (survives station bulldozes)
+    depotUnlocked: service?.depotUnlocked ?? false,
     econ: {
       budget: econ.budget, spent: econ.spent, earned: econ.earned,
       trips: econ.trips, tripTimeSum: econ.tripTimeSum, simT: econ.simT,
       fuelEarned: econ.fuelEarned ?? 0,
+      towEarned: econ.towEarned ?? 0,
       arrivals: [...econ.arrivals], nodeArrivals: [...econ.nodeArrivals],
     },
     cars: fleet.cars.map((c) => {
@@ -110,6 +114,7 @@ export function applyGame(save, { districts, net, graph, econ, fleet, dem, servi
     econ.tripTimeSum = save.econ.tripTimeSum ?? 0;
     econ.simT = save.econ.simT ?? 0;
     econ.fuelEarned = save.econ.fuelEarned ?? 0;
+    econ.towEarned = save.econ.towEarned ?? 0;
     econ.arrivals = new Map(save.econ.arrivals ?? []);
     econ.nodeArrivals = new Map(save.econ.nodeArrivals ?? []);
   }
@@ -125,8 +130,17 @@ export function applyGame(save, { districts, net, graph, econ, fleet, dem, servi
       costPaid: s.costPaid ?? STATION_COST,
       served: s.served ?? 0, earned: s.earned ?? 0,
       bornT: s.bornT ?? 0, log: s.log ?? [],
+      // depots: the garage count restores as saved (a truck out on a contract
+      // stays out — the dispatch re-derives nothing here)
+      ready: (s.kind ?? 'fuel') === 'depot' ? (s.ready ?? 1) : undefined,
     }));
     service.nextId = Math.max(service.nextId, ...service.stations.map((s) => s.id + 1));
+  }
+  if (service) {
+    // pre-F4 saves carry no flag: if the restored city already has a fuel
+    // station, the depot unlock was earned — grant it on restore
+    service.depotUnlocked = save.depotUnlocked
+      ?? service.stations.some((s) => (s.kind ?? 'fuel') === 'fuel');
   }
 
   fleet.cars.length = 0;

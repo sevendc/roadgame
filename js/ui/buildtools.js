@@ -26,7 +26,7 @@ import { CELL, dist, arcPoints, projectPointPath, segSegIntersect } from '../cor
 import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, nearMissExtend, commitPath } from '../core/roadgraph.js';
 import { isWater, height, groundHeight } from '../core/terrain.js';
 import { charge, refund } from '../core/economy.js';
-import { canPlaceStation, STATION_COST } from '../core/service.js';
+import { canPlaceStation, STATION_COST, DEPOT_COST } from '../core/service.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 import { ribbonGeometry, ROUGH_AMP } from '../render/citymesh.js';
 
@@ -95,8 +95,9 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   anchorMarker.visible = false;
   scene.add(anchorMarker);
 
-  // fuel-station placement preview (fuel.md F2): a translucent lot footprint,
-  // green where the validation passes, red where it fails
+  // lot placement preview (fuel.md F2/F4): a translucent lot footprint,
+  // green where the validation passes, red where it fails. Used by the
+  // station tool AND the depot tool (same lot family, same validation).
   const stationPreview = new THREE.Mesh(
     new THREE.BoxGeometry(19, 0.5, 14),
     new THREE.MeshBasicMaterial({ color: 0x8ee6a1, transparent: true, opacity: 0.4, depthWrite: false }),
@@ -236,11 +237,15 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     hud.setCost?.(text, !affordable);
   }
 
+  // live cost chip for the lot tools (station $1500 / depot $2000)
+  function lotCost() { return hud.tool === 'depot' ? DEPOT_COST : STATION_COST; }
+
   function updateStationCost(v) {
-    const affordable = v.ok && STATION_COST <= econ.budget;
-    const cost = `$${STATION_COST.toLocaleString()}`;
-    if (!v.ok) { hud.setCost?.(`${cost} · ${v.reason}`, true); return; }
-    hud.setCost?.(affordable ? cost : `${cost} · over budget`, !affordable);
+    const cost = lotCost();
+    const affordable = v.ok && cost <= econ.budget;
+    const text = `$${cost.toLocaleString()}`;
+    if (!v.ok) { hud.setCost?.(`${text} · ${v.reason}`, true); return; }
+    hud.setCost?.(affordable ? text : `${text} · over budget`, !affordable);
   }
 
   function setAnchorMarker(p) {
@@ -367,14 +372,14 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       if (onSelectClick) onSelectClick(e);
       return;
     }
-    if (tool === 'fuelStation') {
+    if (tool === 'fuelStation' || tool === 'depot') {
       // click-to-place: validation + charge + registry happen in main.js.
       // Lots snap to the 10 m lattice — no free placement.
       endChain();
       stationPreview.visible = false;
       hud.setCost?.(null);
       const p = groundPoint(e);
-      if (p && onStationClick) onStationClick(gridSnap(p));
+      if (p && onStationClick) onStationClick(gridSnap(p), tool);
       return;
     }
     if (tool === 'bulldoze') { endChain(); doze(groundPoint(e)); return; }
@@ -417,7 +422,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     }
     // idle: chain preview, or just the hover snap indicator
     const tool = hud.tool;
-    if (tool === 'fuelStation') {
+    if (tool === 'fuelStation' || tool === 'depot') {
       clearPreview();
       snapMarker.visible = false;
       // ghost lot footprint on the 10 m lattice, tinted by the live validation

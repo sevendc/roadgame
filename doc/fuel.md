@@ -7,7 +7,7 @@
 > earns a flat fee per tow. The player stops being only a traffic engineer —
 > they also run the roadside service business.
 
-Status: **planned — F1 not started** · Created 2026-12-27. Decisions below were
+Status: **F1–F3.5 done 2026-12-28, F4 (Service Depot) done 2026-12-29, F5 open** · Created 2026-12-27. Decisions below were
 confirmed with the project owner; revisit only if play-testing disagrees.
 Repo survey that grounded the integration notes: plan.md §M-records +
 `js/core` sources (traffic.js / demand.js / economy.js / roadgraph.js /
@@ -164,6 +164,12 @@ is lost, and the tow traffic adds wear to the network.
   cost ~$2000, spawns 1 tow truck that idles at the depot's shoulder spot.
   `serviceTick` dispatches nearest-first to stranded cars; one contract at a
   time, queue otherwise. Completed depot tow pays the flat fee ($25 start).
+  *(F4 implementation, 2026-12-29: the idle truck is virtual — the garage
+  holds `ready = 1`; `dispatchTow` spawns the truck at the depot's driveway
+  anchor (depots first, portal fallback second), decrements `ready`, and a
+  completed drop restores it and pays the fee. Depot drops are never tow
+  destinations (no pumps); the unlock flag `service.depotUnlocked` is set by
+  the first fuel station and persists through bulldozes + savegames.)*
 - **Highway fallback** (no depot on the map): when a car strands, the highway
   "municipal tow" spawns at the nearest portal anchor, does the same
   hitch/drop flow (to the nearest station, or to the nearest portal if none),
@@ -369,11 +375,17 @@ guy covers the case where that route is blocked or nonexistent
       unreachable-strand fail-safe); `test/cars.test.mjs` towTruck specs;
       browser E2E §12b (dispatch + regen gate)
 
-### F4 — Service Depot
-- [ ] Depot building + unlock-after-first-station rule (toast)
-- [ ] Truck spawn/idle at depot, nearest-first dispatch, flat tow fee,
-      truck respawn on drop
-- [ ] Node test: queue behavior, depot vs fallback tow selection
+### F4 — Service Depot *(done 2026-12-29; implementation record in plan.md §Fuel/F4)*
+- [x] Depot building + unlock-after-first-station rule (toast; the unlock is
+      permanent — it survives bulldozing the station, and the savegame
+      round-trips it)
+- [x] Truck spawn/idle at depot, nearest-first dispatch, flat tow fee,
+      truck respawn on drop *(implementation note: the garage holds a ready
+      count, not a live idle truck — `dispatchTow` spawns the truck at the
+      depot's driveway anchor and a completed drop restores `ready`; the
+      closed roll-up doors read as "the truck is inside")*
+- [x] Node test: queue behavior, depot vs fallback tow selection
+      (`test/service.test.mjs` §13–§16)
 
 ### F5 — Persistence, readability, balance
 - [ ] Savegame v3: stations/depots + service state captured (in-flight tow

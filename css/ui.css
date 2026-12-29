@@ -143,6 +143,13 @@ body.building #app canvas { cursor: crosshair; }
   border-color: #5b9bd5;
   color: #fff;
 }
+/* locked tools (F4: the Service Depot until the first station) */
+#toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+  color: #7d8a94;
+}
+#toolbar button:disabled:hover { background: rgba(16, 22, 28, 0.85); }
 
 #toolbar button[data-tool='bulldoze'].active {
   background: #5a2f2f;

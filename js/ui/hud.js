@@ -99,6 +99,13 @@ export function createHUD(onToolChange, onSpeedChange) {
   }
   function setResetAction(fn) { resetFn = fn; }
 
+  // F4: the Service Depot tool unlocks with the first Fuel & Charge station
+  // (stays unlocked after that). The disabled attribute also greys the button.
+  function setDepotUnlocked(unlocked) {
+    const btn = toolbar.querySelector('#depotbtn');
+    if (btn) btn.disabled = !unlocked;
+  }
+
   // --- simulation speed controls (pause / play / 4× fast-forward) -----------
   // Buttons live in the topbar; the active button tracks the current speed.
   // setSpeed is also called from the keyboard shortcut (Space toggles pause).
@@ -123,5 +130,5 @@ export function createHUD(onToolChange, onSpeedChange) {
     setSpeed(Number(btn.dataset.speed));
   });
 
-  return { update, toast, setTool, setCost, setBuildActions, setResetAction, setSpeed, get tool() { return tool; }, get speed() { return speed; } };
+  return { update, toast, setTool, setCost, setBuildActions, setResetAction, setSpeed, setDepotUnlocked, get tool() { return tool; }, get speed() { return speed; } };
 }

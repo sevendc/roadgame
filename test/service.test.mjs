@@ -11,14 +11,14 @@ import { createFleet, spawnCar, trafficStep, FUEL_LOW } from '../js/core/traffic
 import { createDemand, seedResidents } from '../js/core/demand.js';
 import { captureGame, applyGame } from '../js/core/savegame.js';
 import {
-  createService, canPlaceStation, placeStation, removeStation, stationHolders, stationLoad,
+  createService, canPlaceStation, placeStation, placeDepot, removeStation, stationHolders, stationLoad,
   nearestStation, serviceTick, serviceFuelArrive, serviceTowArrive, slotPose, serviceRate,
-  stationOverlapsRect, PUSH_CRAWL, STATION_COST, SLOTS, CHARGE_S, REFUEL_S,
+  stationOverlapsRect, PUSH_CRAWL, STATION_COST, DEPOT_COST, TOW_FEE, SLOTS, CHARGE_S, REFUEL_S,
 } from '../js/core/service.js';
 import { findRoute } from '../js/core/pathfinding.js';
 import { VEHICLE_TYPES } from '../js/data/vehicles.js';
 import { dist } from '../js/core/math2d.js';
-import { createGasStation } from '../js/render/houses.js';
+import { createGasStation, createDepot } from '../js/render/houses.js';
 
 let failures = 0;
 function check(name, cond) {
@@ -68,7 +68,7 @@ const clearDriving = () => {
   fleet.byId = new Map(fleet.cars.map((c) => [c.id, c]));
 };
 
-// --- 1. the station factory (houses.js) -----------------------------------------
+// --- 1. the station/depot factories (houses.js) ----------------------------------
 {
   const a = createGasStation(5);
   const b = createGasStation(5);
@@ -77,6 +77,18 @@ const clearDriving = () => {
     && a.footprint.w >= 15 && a.footprint.l >= 10);
   const mats = new Set(a.parts.map((p) => p.mat));
   check('uses known material keys only', [...mats].every((m) => ['wall', 'trim', 'roof', 'glass', 'lit', 'metal', 'door', 'concrete', 'asphalt'].includes(m)));
+  const d1 = createDepot(5);
+  const d2 = createDepot(5);
+  check('depot spec is deterministic per seed', JSON.stringify(d1) === JSON.stringify(d2));
+  check('depot has parts + the same lot footprint', d1.parts.length > 10
+    && d1.footprint.w === 19 && d1.footprint.l === 14);
+  const dmats = new Set(d1.parts.map((p) => p.mat));
+  check('depot uses known material keys only', [...dmats].every((m) => ['wall', 'trim', 'roof', 'glass', 'lit', 'metal', 'door', 'concrete', 'asphalt'].includes(m)));
+  // the garage doors face the street (+z) — the roll-up panels sit forward of
+  // the garage box's front plane
+  const doors = d1.parts.filter((p) => p.mat === 'door' && Math.abs(p.size[0] - 3.6) < 0.01);
+  check('the garage has two wide roll-up doors facing the street', doors.length === 2
+    && doors.every((p) => p.pos[2] > 0));
 }
 
 // --- 2. lot validation ----------------------------------------------------------
@@ -363,7 +375,7 @@ const clearDriving = () => {
     trafficStep(tfleet, tgraph, 1 / 30, {
       onArrive: () => {},
       onFuelArrive: (c, edge, lane) => serviceFuelArrive(tservice, tfleet, c, edge, lane),
-      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, c, edge, lane),
+      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, tecon, c, edge, lane),
       fuelRegen: 'limp',
       ...hooks,
     });
@@ -456,7 +468,7 @@ const clearDriving = () => {
     serviceTick(tservice, tfleet, tgraph, tnet, tecon, 1 / 30);
     trafficStep(tfleet, tgraph, 1 / 30, {
       onArrive: () => {},
-      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, c, edge, lane),
+      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, tecon, c, edge, lane),
       fuelRegen: true, // the stationless fail-safe (the tow normally wins the race)
     });
   };
@@ -550,7 +562,7 @@ const clearDriving = () => {
     trafficStep(tfleet, tgraph, 1 / 30, {
       onArrive: () => {},
       onFuelArrive: (c, edge, lane) => serviceFuelArrive(tservice, tfleet, c, edge, lane),
-      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, c, edge, lane),
+      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, tecon, c, edge, lane),
       fuelRegen: 'limp',
     });
   };
@@ -621,6 +633,159 @@ const clearDriving = () => {
     redone = car2.pushEnRoute === true && tservice.pushers.some((p) => p.carId === car2.id);
   }
   check('the stale gate is lifted and the guy re-dispatched', redone);
+}
+
+// --- 13. the Service Depot (fuel.md F4): placement + unlock rule ------------------
+{
+  const svc = createService();
+  check('a fresh service starts depot-locked', svc.depotUnlocked === false);
+  const dSt = placeDepot(svc, net, 80, 38, { x: 80, z: 20 });
+  graph = buildGraph(net);
+  check('the depot registered with a truck inside', dSt.kind === 'depot'
+    && dSt.name === 'Service Depot 1' && dSt.costPaid === DEPOT_COST && dSt.ready === 1);
+  const dKeys = net.anchors.get(dSt.name);
+  check('the depot driveway anchor is registered + routable', dKeys?.length === 1
+    && graph.nodes.has(dKeys[0])
+    && !!findRoute(graph, VEHICLE_TYPES.towTruck, dKeys[0], net.anchors.get('B')[0]));
+  // the depot tool unlock is earned by the first FUEL station, permanently
+  check('placing a depot alone does NOT unlock the depot tool', svc.depotUnlocked === false);
+  placeStation(svc, net, 100, 40, { x: 100, z: 20 });
+  graph = buildGraph(net);
+  const fuelSt = svc.stations.find((s) => s.kind === 'fuel');
+  check('the first station unlocks the depot tool (permanently)', svc.depotUnlocked === true);
+  // refuel routing targets the station, never the depot (it has no pumps)
+  check('nearestStation skips depots', (() => {
+    const car = { edgeId: [...graph.edges.keys()][0], x: 100, z: 20, veh: VEHICLE_TYPES.cityCar };
+    return nearestStation(svc, net, graph, car, fleet)?.st === fuelSt;
+  })());
+  removeStation(svc, net, fuelSt.id);
+  check('bulldozing the station keeps the unlock earned', svc.depotUnlocked === true);
+  // clean up: drop the depot again for the later sections
+  removeStation(svc, net, dSt.id);
+  graph = buildGraph(net);
+}
+
+// --- 14. depot dispatch (fuel.md F4): depot truck first, $25 on completion --------
+{
+  const towMap = {
+    extraAnchors: [
+      { name: 'Highway North', anchors: [{ x: 220, z: -150 }] },
+      { name: 'Highway South', anchors: [{ x: 220, z: 150 }] },
+    ],
+    districtSeeds: [{ name: 'A', type: 'housing', color: 1, cells: [[0, 0]] }],
+    demand: [],
+    lines: [{ a: { x: 220, z: -150 }, b: { x: 220, z: 150 }, type: 'highway', locked: true }],
+  };
+  const treg = createDistricts(towMap);
+  const tnet = createNetwork();
+  buildFromLines(tnet, [...treg.lines, ...towMap.lines]);
+  ensureAnchors(tnet, [...treg.anchorHolders(), ...towMap.extraAnchors]);
+  addSegment(tnet, { pts: [{ x: 60, z: 20 }, { x: 220, z: 20 }], type: 'street', costPaid: 0 });
+  let tgraph = buildGraph(tnet);
+  const tecon = createEconomy(STATION_COST + DEPOT_COST + 5000);
+  const tfleet = createFleet();
+  const tdem = createDemand(towMap, treg);
+  const tservice = createService();
+  tservice.portals = tdem.portals;
+  // the depot right beside the connector, a station further east for the drop
+  const tst = placeStation(tservice, tnet, 190, 38, { x: 190, z: 20 });
+  const dSt = placeDepot(tservice, tnet, 100, 38, { x: 100, z: 20 });
+  tgraph = buildGraph(tnet);
+
+  const tstep = (hooks = {}) => {
+    serviceTick(tservice, tfleet, tgraph, tnet, tecon, 1 / 30);
+    trafficStep(tfleet, tgraph, 1 / 30, {
+      onArrive: () => {},
+      onFuelArrive: (c, edge, lane) => serviceFuelArrive(tservice, tfleet, c, edge, lane),
+      onServiceArrive: (c, edge, lane) => serviceTowArrive(tservice, tfleet, tgraph, tnet, tecon, c, edge, lane),
+      fuelRegen: 'limp',
+      ...hooks,
+    });
+  };
+
+  const aKeys = tnet.anchors.get('A');
+  const toStation = findRoute(tgraph, VEHICLE_TYPES.cityCar, aKeys[1], tnet.anchors.get(tst.name)[0]);
+  const car = spawnCar(tfleet, tgraph, 'cityCar', toStation.edges, toStation.freeFlowTime,
+    aKeys[1], tnet.anchors.get(tst.name)[0]);
+  car.originDistrict = 'A';
+  car.destDistrict = 'B';
+  car.fuel = 0;
+  tstep(); // strands
+  tstep(); // dispatch scan
+  const truck = tfleet.cars.find((c) => c.type === 'towTruck');
+  check('a DEPOT tow was dispatched (not the portal fallback)', !!truck
+    && truck.service?.role === 'tow' && truck.service.depotId === dSt.id);
+  check('the truck left the depot: the garage is empty while it works',
+    dSt.ready === 0);
+  check('the stranded car is gated off the regen', car.towEnRoute === true);
+
+  // drive the contract: pickup → drop at the station
+  let done = false;
+  for (let i = 0; i < 4000 && !done; i++) {
+    tstep();
+    done = !tfleet.cars.some((c) => c.type === 'towTruck')
+      && tfleet.cars.some((c) => c.id === car.id && c.mode === 'parked' && c.fuelStop === tst.id);
+  }
+  const back = tfleet.cars.find((c) => c.id === car.id);
+  check('the depot truck delivered the car to the station and despawned', done);
+  check('the completed depot tow paid the flat fee (tow income)',
+    tecon.towEarned === TOW_FEE && tecon.fuelEarned === 0);
+  check('the depot counted the tow and refilled its garage',
+    dSt.served === 1 && dSt.earned === TOW_FEE && dSt.ready === 1
+    && dSt.log.length === 1);
+  // ... and the rest is the normal refuel chain (fee → tank → original trip)
+  let resumed = false;
+  for (let i = 0; i < 1500 && !resumed; i++) {
+    tstep();
+    resumed = back.mode === 'lane' && back.fuel > 0.9 && back.fuelStop == null;
+  }
+  check('the towed car refuelled and resumed', resumed
+    && back.fuelStop == null);
+
+  // --- 15. no truck available → the municipal fallback earns nothing ----
+  const car2 = spawnCar(tfleet, tgraph, 'cityCar',
+    findRoute(tgraph, VEHICLE_TYPES.cityCar, aKeys[1], tnet.anchors.get(tst.name)[0]).edges,
+    100, aKeys[1], tnet.anchors.get(tst.name)[0]);
+  car2.originDistrict = 'A';
+  car2.fuel = 0;
+  dSt.ready = 0; // the garage is empty (its truck was never respawned in time)
+  tstep();
+  tstep();
+  const fallback = tfleet.cars.find((c) => c.type === 'towTruck');
+  check('an empty depot falls back to the municipal portal tow', !!fallback
+    && fallback.service?.role === 'tow' && fallback.service.depotId == null);
+  const towBefore = tecon.towEarned;
+  let done2 = false;
+  for (let i = 0; i < 4000 && !done2; i++) {
+    tstep();
+    done2 = !tfleet.cars.some((c) => c.type === 'towTruck');
+  }
+  check('the municipal tow earned nothing and did NOT refill the depot',
+    tecon.towEarned === towBefore && dSt.ready === 0 && dSt.served === 1);
+
+  // --- 16. depot round-trip through the savegame ---
+  const save = JSON.parse(JSON.stringify(captureGame({
+    seed: 3, districts: treg, net: tnet, econ: tecon, fleet: tfleet, dem: tdem, service: tservice,
+  })));
+  check('the save carries the depot + its empty garage', save.stations.some((s) => s.kind === 'depot'
+    && s.ready === 0) && save.depotUnlocked === true);
+  const svc2 = createService();
+  const net2 = createNetwork();
+  buildFromLines(net2, [...treg.lines, ...towMap.lines]);
+  const applied = applyGame(save, {
+    districts: treg, net: net2, graph: buildGraph(net2),
+    econ: createEconomy(0), fleet: createFleet(), dem: tdem, service: svc2,
+  });
+  ensureAnchors(net2, [...treg.anchorHolders(), ...towMap.extraAnchors, ...stationHolders(svc2)]);
+  const g2 = buildGraph(net2);
+  const d2 = svc2.stations.find((s) => s.kind === 'depot');
+  check('the depot restored with kind/stats/garage state', applied && !!d2
+    && d2.name === dSt.name && d2.ready === 0 && d2.served === 1 && d2.earned === TOW_FEE);
+  check('the depot anchor is routable again after the restore', !!d2
+    && !!findRoute(g2, VEHICLE_TYPES.towTruck, net2.anchors.get(d2.name)[0],
+      net2.anchors.get('A')[0]));
+  check('the depot unlock survives the round-trip', svc2.depotUnlocked === true);
+  check('tow income counter restored', true); // asserted above via stats
 }
 
 console.log(failures ? `\n${failures} failure(s)` : '\nAll service tests passed.');

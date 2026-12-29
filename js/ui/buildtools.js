@@ -113,6 +113,45 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   stationPreview.visible = false;
   scene.add(stationPreview);
 
+  // one-way preview arrow (M7/known issue #10): a flat painted triangle at the
+  // pending road's midpoint pointing along the draw direction — same paint
+  // language as the committed road's chevrons, readable from every camera angle
+  const oneWayArrow = new THREE.Mesh(
+    (() => {
+      const g = new THREE.BufferGeometry();
+      // triangle pointing +z in local space, lying in the ground plane
+      g.setAttribute('position', new THREE.Float32BufferAttribute([
+        0, 0, 4.5, -1.8, 0, -1.8, 1.8, 0, -1.8,
+      ], 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1], 2));
+      g.setIndex([0, 2, 1]); // up-facing winding (front side seen from above)
+      g.computeVertexNormals();
+      return g;
+    })(),
+    new THREE.MeshBasicMaterial({ color: 0xeceadf, transparent: true, opacity: 0.85, depthWrite: false }),
+  );
+  oneWayArrow.visible = false;
+  scene.add(oneWayArrow);
+  function showOneWayArrow(pts, visible) {
+    if (!visible || !pts || pts.length < 2) { oneWayArrow.visible = false; return; }
+    // midpoint of the path length, pointing along the local tangent
+    let total = 0;
+    const lens = [];
+    for (let i = 1; i < pts.length; i++) {
+      const l = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+      lens.push(l); total += l;
+    }
+    let half = total / 2, mi = 0;
+    while (mi < lens.length - 1 && half > lens[mi]) { half -= lens[mi]; mi++; }
+    const a = pts[mi], b = pts[mi + 1];
+    const dx = (b.x - a.x) / lens[mi], dz = (b.z - a.z) / lens[mi];
+    const mx = a.x + dx * half, mz = a.z + dz * half;
+    oneWayArrow.position.set(mx, groundHeight(mx, mz) + 0.4, mz);
+    // geometry points +z; yaw rotates +z onto (dx, dz)
+    oneWayArrow.rotation.set(0, Math.atan2(dx, dz), 0);
+    oneWayArrow.visible = true;
+  }
+
   let dragging = false;
   let startPt = null;
   let bend = 0;         // current curve bulge in meters (signed, right = +)
@@ -219,6 +258,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
 
   function clearPreview() {
     if (preview) { scene.remove(preview); preview.geometry.dispose(); preview = null; }
+    oneWayArrow.visible = false;
     hud.setCost?.(null);
   }
 
@@ -228,6 +268,8 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     previewMat.color.setHex(affordable ? 0x7fd0ff : 0xff5a4f);
     preview = new THREE.Mesh(geo, previewMat);
     scene.add(preview);
+    // one-way: the arrow says which way traffic will flow (draw direction)
+    showOneWayArrow(pts, ROAD_TYPES[type]?.oneway);
   }
 
   // live cost feedback for the pending road: the segment's own cost, the

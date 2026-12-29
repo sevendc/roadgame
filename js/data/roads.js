@@ -18,6 +18,11 @@ export const ROAD_TYPES = {
     key: 'highway', name: 'Highway', lanesPerDir: 2, laneW: 3.8, median: 2.5, shoulder: 3.0,
     speed: 33.3, costPerM: 50, color: 0x2b3238,
   },
+  oneway: {
+    key: 'oneway', name: 'One-way street', lanesPerDir: 1, laneW: 3.5, median: 0, shoulder: 1.2,
+    speed: 13.9, costPerM: 5, color: 0x50585f,
+    oneway: true, // travel direction = the polyline's own direction (A→B as drawn)
+  },
 };
 
 // Total ribbon width of a road (for rendering)

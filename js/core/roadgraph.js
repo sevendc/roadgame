@@ -411,7 +411,11 @@ export function buildGraph(net) {
     const def = ROAD_TYPES[seg.type];
     const center = smoothPath(seg.pts, SMOOTH_R);
     const len = pathLength(center);
-    for (let dir = 0; dir < 2; dir++) {
+    // one-way roads (M7/known issue #10) build only their own-direction edge:
+    // traffic flows A→B exactly as drawn — pathfinding simply never sees a
+    // reverse edge, so no route can drive against it
+    const dirs = def.oneway ? [0] : [0, 1];
+    for (const dir of dirs) {
       const base = dir === 0 ? center : center.slice().reverse();
       const lanes = [];
       for (let li = 0; li < def.lanesPerDir; li++) {
@@ -427,11 +431,19 @@ export function buildGraph(net) {
         to: toKey,
         lanes,
         stopOff: stopOffsetAtNode(net, seg, toKey, len),
+        // pad extent at the edge's FROM node along this segment (traffic.js's
+        // junction-clear check used the reverse twin's stopOff for this; a
+        // one-way road has no reverse twin, so carry it explicitly)
+        stopOffFrom: stopOffsetAtNode(net, seg, fromKey, len),
       };
       edges.set(edge.id, edge);
       gnode(edge.from).out.push(edge.id);
     }
   }
+  // every network node must exist in the graph even without outgoing edges —
+  // a one-way road's far node has none (traffic only ever arrives there), and
+  // findRoute's target lookup would otherwise miss it
+  for (const key of net.nodes.keys()) gnode(key);
   for (const n of nodes.values()) n.controlled = n.out.length > 2;
   return { nodes, edges };
 }

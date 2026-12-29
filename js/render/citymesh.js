@@ -821,7 +821,9 @@ const MARK_MATS = {
 // Build all marking strips for one segment into a single BufferGeometry.
 // strips: [{ s0, s1, offset, w }] in arc-length space along the (trimmed)
 // segment polyline; offset is signed lateral shift, + = right of travel.
-function stripsToGeometry(strips, center, cum, yAt, yLift) {
+// tris: painted triangles (one-way arrowheads) as [p0, p1, p2] world points
+// with y already set — winding is auto-fixed up-facing.
+function stripsToGeometry(strips, center, cum, yAt, yLift, tris = []) {
   const positions = [], uvs = [], indices = [];
   let base = 0;
   for (const st of strips) {
@@ -848,6 +850,17 @@ function stripsToGeometry(strips, center, cum, yAt, yLift) {
       }
     }
     base += cols.length * 2;
+  }
+  for (const t of tris) {
+    // flip to a +y winding (computeVertexNormals takes the facing from this)
+    const up = (t[1].z - t[0].z) * (t[2].x - t[0].x) - (t[1].x - t[0].x) * (t[2].z - t[0].z);
+    const v = up < 0 ? [t[0], t[2], t[1]] : t;
+    const vi = positions.length / 3;
+    for (const p of v) {
+      positions.push(p.x, p.y, p.z);
+      uvs.push((p.x + p.z) / 7, (p.x - p.z) / 7);
+    }
+    indices.push(vi, vi + 1, vi + 2);
   }
   if (!positions.length) return null;
   const geo = new THREE.BufferGeometry();
@@ -897,7 +910,30 @@ export function markingGeometry(pts, def, lift) {
 
   const laneEdge = def.median / 2 + def.lanesPerDir * def.laneW;
   let medianStrip = null;
-  if (def.median > 0) {
+  // painted travel-direction arrowheads for one-way roads (known issue #10):
+  // the lane center gets a chevron every ~14 m pointing along the polyline,
+  // and there is no center line (a single direction has nothing to divide)
+  const tris = [];
+  if (def.oneway) {
+    const mid = def.median / 2 + def.laneW / 2;
+    for (let s = 4; s < total - 4; s += 14) {
+      const tipS = Math.min(s + 3.2, total - 1);
+      const at = (ss) => {
+        const r = samplePath(center, cum, ss);
+        // samplePath returns the tangent (tx, tz); lateral = (-tz, tx)
+        return { x: r.x - r.tz * mid, z: r.z + r.tx * mid, y: yAt(ss) + lift + MARK_LIFT };
+      };
+      const a = at(s), tip = at(tipS);
+      const dirx = tip.x - a.x, dirz = tip.z - a.z;
+      const l = Math.hypot(dirx, dirz) || 1;
+      const nx = -dirz / l, nz = dirx / l; // lateral
+      tris.push([
+        { x: tip.x, y: tip.y, z: tip.z },
+        { x: a.x + nx * 1.3, y: a.y, z: a.z + nz * 1.3 },
+        { x: a.x - nx * 1.3, y: a.y, z: a.z - nz * 1.3 },
+      ]);
+    }
+  } else if (def.median > 0) {
     // avenue/highway: a physical median instead of a painted center line
     medianStrip = { s0: 0, s1: total, offset: 0, w: Math.max(def.median - 0.5, 0.6) };
   } else {
@@ -913,7 +949,7 @@ export function markingGeometry(pts, def, lift) {
   solid(-(laneEdge + 0.15), 0.3);
 
   return {
-    white: stripsToGeometry(strips, center, cum, yAt, lift + MARK_LIFT),
+    white: stripsToGeometry(strips, center, cum, yAt, lift + MARK_LIFT, tris),
     median: medianStrip ? stripsToGeometry([medianStrip], center, cum, yAt, lift + MARK_LIFT) : null,
   };
 }
@@ -971,6 +1007,7 @@ const roadTex = {
   street: () => 'asphalt.png',
   avenue: () => 'asphalt.png',
   highway: () => 'asphalt.png',
+  oneway: () => 'asphalt.png',
 };
 const TEX = new Map();
 function texFor(type) {

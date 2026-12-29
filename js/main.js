@@ -6,7 +6,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { N8AOPass } from 'n8ao';
 import { createCamera } from './render/camera.js';
-import { createCityScene, rebuildRoads, disposeRoads, createTrees, createBuildings } from './render/citymesh.js';
+import { createCityScene, rebuildRoads, disposeRoads, createTrees, createBuildings, SKY_HORIZON } from './render/citymesh.js';
 import { createVehicleRenderer } from './render/vehicles.js';
 import { createStationRenderer } from './render/stations.js';
 import { createBubbles } from './render/bubbles.js';
@@ -35,8 +35,8 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 app.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xbcd7e8);
-scene.fog = new THREE.Fog(0xbcd7e8, 900, 3300);
+scene.background = new THREE.Color(SKY_HORIZON);
+scene.fog = new THREE.Fog(SKY_HORIZON, 900, 3800);
 
 const hemi = new THREE.HemisphereLight(0xdfeaff, 0x67794f, 0.9);
 scene.add(hemi);
@@ -370,7 +370,7 @@ function frame() {
   bubbles.sync(fleet, dem.waitingCars, fleet.simT);
   cam.update(dt);
   inspector.tick(dt);
-  cityFx.update(dt);
+  cityFx.update(dt, cam.camera);
 
   hudT += dt;
   if (hudT > 0.2) {

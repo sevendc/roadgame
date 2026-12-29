@@ -4,7 +4,11 @@
 // destination node. Run: node test/inspector.test.mjs
 
 import { plateFor } from '../js/data/vehicles.js';
-import { routePts } from '../js/render/routepath.js';
+import { routePts, ROUTE_SAMPLE_STEP } from '../js/render/routepath.js';
+import { ROUTE_LIFT } from '../js/render/routemesh.js';
+import { roadSurfaceY } from '../js/render/citymesh.js';
+import { ROAD_TYPES, roadWidth } from '../js/data/roads.js';
+import { height } from '../js/core/terrain.js';
 import { createNetwork, buildFromLines, ensureAnchors, buildGraph, addSegment } from '../js/core/roadgraph.js';
 import { createDistricts } from '../js/core/districts.js';
 import { createFleet, spawnCar } from '../js/core/traffic.js';
@@ -86,6 +90,30 @@ const fleet = createFleet();
   // y defaults to 0 without a sampler
   check('no sampler ⇒ y = 0', pts.every((p) => p.y === 0));
 
+  // straight graph edges are 2-point polylines; the route walk samples them
+  // densely every ROUTE_SAMPLE_STEP so the overlay follows the terrain instead
+  // of drawing a straight 3D chord that dives under hills
+  let maxGap = 0;
+  for (let i = 1; i < pts.length; i++) {
+    maxGap = Math.max(maxGap, Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+  }
+  check('route is densely sampled along straight lanes',
+    pts.length > 10 && maxGap <= ROUTE_SAMPLE_STEP + 3);
+  // the sampler receives the road centerline (lane offset removed) + the edge,
+  // so the renderer can evaluate the exact ribbon surface height
+  const calls = [];
+  routePts(graph, car, (x, z, tx, tz, edge, cx, cz) => {
+    calls.push({ x, z, edge, cx, cz });
+    return 0;
+  });
+  const lateral = calls.map((c) => Math.hypot(c.x - c.cx, c.z - c.cz));
+  const streetLaneOffset = Math.abs(lateral[0]);
+  check('y sampler gets the edge and a centerline point',
+    calls.length > 10 && calls.every((c) => c.edge && c.edge.type === 'street')
+      && streetLaneOffset > 0.5 && streetLaneOffset < 5);
+  check('lane points sit on the right of the centerline at the lane offset',
+    lateral.every((d) => Math.abs(d - streetLaneOffset) < 0.75));
+
   // parked cars have no route to draw
   car.mode = 'parked';
   check('parked car ⇒ no route points', routePts(graph, car) === null);
@@ -95,6 +123,35 @@ const fleet = createFleet();
   // problem domain, the overlay must not crash)
   const ghost = { ...car, route: ['nope#0', ...car.route], edgeIdx: 0 };
   check('unknown edge in route ⇒ null (no crash)', routePts(graph, ghost) === null);
+}
+
+// --- 3. route overlay stays above the terrain over a long straight edge ------
+{
+  const net2 = createNetwork();
+  addSegment(net2, { pts: [{ x: -160, z: 20 }, { x: 60, z: 20 }], type: 'street', costPaid: 0 });
+  const g2 = buildGraph(net2);
+  const edge = [...g2.edges.values()].find((e) => e.dir === 0) ?? [...g2.edges.values()][0];
+  const fleet2 = createFleet();
+  const car2 = spawnCar(fleet2, g2, 'cityCar', [edge.id], 10, edge.from, edge.to);
+  check('test setup: car on the long straight edge', !!car2);
+  const pts2 = routePts(g2, car2, (px, pz, tx, tz, e, cx, cz) => {
+    const def = ROAD_TYPES[e.type];
+    return roadSurfaceY(cx, cz, -tz, tx, def ? roadWidth(def) / 2 : 7);
+  });
+  check('a 220 m straight edge produces dense route samples', pts2.length > 20);
+  // interpolate the route line between samples and check it never goes below
+  // the terrain surface (before the fix, 2-point straight edges dove under hills)
+  let minClear = Infinity;
+  for (let i = 0; i < pts2.length - 1; i++) {
+    for (const f of [0, 0.25, 0.5, 0.75]) {
+      const x = pts2[i].x + (pts2[i + 1].x - pts2[i].x) * f;
+      const z = pts2[i].z + (pts2[i + 1].z - pts2[i].z) * f;
+      const y = pts2[i].y + (pts2[i + 1].y - pts2[i].y) * f + ROUTE_LIFT;
+      minClear = Math.min(minClear, y - height(x, z));
+    }
+  }
+  check('route overlay stays above the terrain everywhere (no clipping)', minClear > 0.30);
+  console.log(`    (min clearance above terrain: ${minClear.toFixed(2)} m, samples: ${pts2.length})`);
 }
 
 console.log(failures ? `\n${failures} failure(s)` : '\nAll inspector tests passed.');

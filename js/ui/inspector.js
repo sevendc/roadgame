@@ -9,6 +9,7 @@
 
 import * as THREE from 'three';
 import { plateFor, VEHICLE_TYPES } from '../data/vehicles.js';
+import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 import { roadSurfaceY } from '../render/citymesh.js';
 import { routePts } from '../render/routepath.js';
 import { createRouteOverlay } from '../render/routemesh.js';
@@ -257,8 +258,14 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
     if (overlayT <= 0) {
       overlayT = 1 / OVERLAY_HZ;
       if (isCar && obj.mode === 'lane') {
-        const pts = routePts(st.graph, obj, (px, pz, tx, tz) =>
-          roadSurfaceY(px, pz, -tz, tx, 7));
+        const pts = routePts(st.graph, obj, (px, pz, tx, tz, edge, cx, cz) => {
+          // ground crest across the FULL road width, centered on the road
+          // centerline — the same surface the road ribbon is built from, so
+          // the overlay rides above the ribbon and never dips under terrain
+          const def = ROAD_TYPES[edge.type];
+          const hw = def ? roadWidth(def) / 2 : 7;
+          return roadSurfaceY(cx, cz, -tz, tx, hw);
+        });
         overlay.set(pts);
       } else if (!isCar || obj.mode !== 'conn') {
         overlay.set(null); // parked / waiting / station: no route to draw

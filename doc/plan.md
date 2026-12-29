@@ -30,6 +30,15 @@ Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F4 + F3 towing done** · Las
 > Feature plan: **GUI Rework** — explicit tool modes (curve as its own
 > tool), grouped tool palette, consistent cost feedback, per-tool hints
 > (plan.md M7, owner idea 2026-12-29, scope draft).
+> Feature plan: **Tutorial & Tech Tree** — guided tour of the normal map
+> (dirt roads first), milestone-driven unlock points spent in a small
+> tech tree (street/curve/avenue/highway/station), chapter dialogs teach
+> each unlocked tool: [tutorial.md](tutorial.md).
+> Feature plan: **Procedural Texture Factory** — every PNG replaced by
+> seed-based noise recipes + defined tonemaps, generated at boot; bump maps
+> + tone mapping (M5 slice) included; ComfyUI retired for textures, kept for
+> future music: [noisetex.md](noisetex.md) (prior art:
+> [research-procedural-textures.md](research-procedural-textures.md)).
 
 ## Known issues (reported 2026-12-28 · triaged 2026-12-29)
 
@@ -1184,8 +1193,12 @@ zero rendering cost, toggles live-apply). The engine already owns texture
 generation and the composer, so most of this is renderer/material work:
 
 - [ ] **Noise-based textures** — procedural (value/simplex) noise albedo for
-      terrain, asphalt, roofs, facades; no external asset dependency
+      terrain, asphalt, roofs, facades; no external asset dependency —
+      **landed as its own feature chain: [noisetex.md](noisetex.md)** (seed
+      recipes + tonemaps, replaces the ComfyUI PNG pipeline entirely)
 - [ ] **Bump maps** — normal/height maps on the textured surfaces above
+      *(also in noisetex.md P4 — the height channel falls out of every
+      recipe for free)*
 - [ ] **Tone mapping** — ACES-style tone mapping + exposure control
 - [ ] **Specular highlights** — roughness/metalness on roads, water, roofs
       (sun glint on asphalt, station glass, car paint)

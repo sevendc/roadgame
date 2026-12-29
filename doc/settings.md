@@ -45,7 +45,9 @@ plan degrades gracefully when it isn't (§6).
 - **ComfyUI driver**: `scripts/gen-textures.mjs` already speaks the ComfyUI
   HTTP API (`/prompt` → `/history/{id}` → `/view`) and writes an asset
   manifest per [art-pipeline.md](art-pipeline.md) — music generation reuses
-  the driver, not the texture prompts.
+  the driver, not the texture prompts. *(Note: the texture script is being
+  retired by [noisetex.md](noisetex.md) — revive its ComfyUI HTTP driver
+  from git history for `gen-music.mjs`.)*
 
 ## 3. The dialog (`js/ui/properties.js`, new)
 

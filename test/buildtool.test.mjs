@@ -35,7 +35,7 @@ camera.updateMatrixWorld();
 
 const net = createNetwork();
 let changed = 0;
-const econ = createEconomy(5000);
+const econ = createEconomy(50000); // roomy: the curve-tool arcs at the end spend ~$1200 more
 const hud = {
   tool: 'street',
   toast: (msg) => { lastToast = msg; },
@@ -226,6 +226,56 @@ hud.tool = 'street';
   const node = [...net.nodes.values()].find((n) => n.x === 30 && n.z === 150);
   check('near-miss T node formed with 3 arms', node && node.segs.size === 3);
 }
+
+// --- curve tool mode (M7, known issue #9): curve is its OWN tool ---------------
+// Only ⌒ Curve road bends — a wheel event during a straight-tool draw/chain
+// does nothing (the wheel stays with the camera); the curve tool commits a
+// sampled arc, in both the drag and the chain flow.
+dispatch('keydown', { key: 'Escape' }); // end any chain left over from earlier
+const wheelEv = () => ({ deltaY: -240, deltaMode: 0, preventDefault() {} });
+{
+  // street chain + wheel → the commit is a straight 2-point segment
+  hud.tool = 'street';
+  dispatch('pointerdown', screenOf(-80, -60));
+  dispatch('pointerup', screenOf(-80, -60)); // chain anchor
+  dispatch('wheel', wheelEv());
+  dispatch('pointerdown', screenOf(-40, -60));
+  dispatch('pointerup', screenOf(-40, -60));
+  const straight = [...net.segments.values()].at(-1);
+  check('straight tools ignore the wheel (no bend)', straight.pts.length === 2);
+
+  // curve chain: wheel bends the pending chord, the next click commits an arc
+  hud.tool = 'curve';
+  dispatch('pointerdown', screenOf(40, -60));
+  dispatch('pointerup', screenOf(40, -60)); // chain anchor
+  dispatch('wheel', wheelEv());             // clamped to −120 px ⇒ +7.2 m bulge
+  dispatch('pointerdown', screenOf(80, -60));
+  dispatch('pointerup', screenOf(80, -60));
+  const arc = [...net.segments.values()].at(-1);
+  check('curve chain commits a sampled arc', arc.pts.length > 10);
+  check('arc costs more than its chord (longer polyline)', arc.costPaid > 320);
+  check('curve tool builds the standard street type', arc.type === 'street');
+
+  // curve drag: a wheel event DURING the drag bends, release keeps the bend
+  dispatch('pointerdown', screenOf(0, -100));
+  dispatch('pointermove', screenOf(60, -100));
+  dispatch('wheel', wheelEv());
+  dispatch('pointermove', screenOf(60, -100)); // re-preview with the bend applied
+  dispatch('pointerup', screenOf(60, -100));
+  const dragArc = [...net.segments.values()].at(-1);
+  check('curve drag + mid-drag wheel commits an arc', dragArc.pts.length > 10);
+
+  // straight drag + wheel stays straight
+  hud.tool = 'street';
+  dispatch('pointerdown', screenOf(0, -140));
+  dispatch('pointermove', screenOf(60, -140));
+  dispatch('wheel', wheelEv());
+  dispatch('pointermove', screenOf(60, -140));
+  dispatch('pointerup', screenOf(60, -140));
+  const straightDrag = [...net.segments.values()].at(-1);
+  check('straight drag ignores the wheel', straightDrag.pts.length === 2);
+}
+dispatch('keydown', { key: 'Escape' });
 
 if (failures) { console.error(`${failures} failure(s)`); process.exit(1); }
 console.log('\nBuild tool flow tests passed.');

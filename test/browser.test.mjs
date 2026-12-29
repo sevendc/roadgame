@@ -133,10 +133,12 @@ try {
   check('built segment charged length × street rate', built.costPaid === Math.round(built.len) * 8);
   check('road spend charged', (await page.evaluate(() => window.__game.econ.spent)) === built.costPaid);
 
-  // 4. curved road: drag a chord from another district and bend it with the
-  //    mouse wheel while dragging (zoom is suspended).
+  // 4. curved road: pick the ⌒ Curve tool (M7: curve is its own mode), drag a
+  //    chord from another district and bend it with the mouse wheel while
+  //    dragging (zoom is suspended for the curve tool).
   //    Wheel deltas are scaled by pixel distance (BEND_STEP per 100 px) with
   //    a per-event clamp, so this single -240 event bends ≈ +7.2 m.
+  await page.click('#toolbar button[data-tool="curve"]');
   const segCountBeforeCurve = await page.evaluate(() => window.__game.net.segments.size);
   const plan2 = await planBuild('Housing South', plan1.b);
   check('a valid build direction exists from Housing South', !!plan2);
@@ -158,6 +160,7 @@ try {
   check('curved road committed as a sampled arc', curve.n > 10 && curve.len > 70);
 
   // 4b. a third road from another district; spend must equal the sum charged
+  await page.click('#toolbar button[data-tool="street"]');
   const plan3 = await planBuild('Commercial', plan2.b);
   check('a valid build direction exists from Commercial', !!plan3);
   await drag(plan3.a, plan3.b);
@@ -411,6 +414,23 @@ try {
   //     comes back exactly (the reload drops ?seed= so the autosave applies).
   //     Save EXPLICITLY after freezing — the periodic 10 s autosave can be
   //     stale by a car-despawn window and flake the count comparison.
+  //     The reloaded page must ALSO be frozen before its first frame, or the
+  //     running sim spawns/despawns a car during the boot wait and flakes the
+  //     fleet comparison (seen ~1/3 runs): an init-script trap freezes the
+  //     sim the instant __game is assigned, before any rAF frame runs — but
+  //     only when an autosave actually exists (the §14 reset reload must boot
+  //     a live fresh city with the pause menu hidden).
+  await page.addInitScript(() => {
+    let val;
+    Object.defineProperty(window, '__game', {
+      configurable: true,
+      get() { return val; },
+      set(v) {
+        val = v;
+        try { if (localStorage.getItem('roadgame.save.v1')) v.setTimeScale(0); } catch {}
+      },
+    });
+  });
   await page.evaluate(() => window.__game.setTimeScale(0)); // freeze; counts must match
   const pre = await page.evaluate(() => ({
     segs: window.__game.net.segments.size,
@@ -436,6 +456,9 @@ try {
     console.log(`    (autosave MISMATCH: pre=${JSON.stringify(pre)} post=${JSON.stringify(post)})`);
   }
   console.log(`    (restored: segs=${post.segs}, fleet=${post.fleet}, budget=$${post.budget})`);
+  // unfreeze: the inspector sections below need a running sim (the init-script
+  // trap keeps later reloads frozen, which the reset check doesn't mind)
+  await page.evaluate(() => window.__game.setTimeScale(1));
   await page.screenshot({ path: 'test/shots/7-restored.png' });
 
   // 11. car inspector (doc/inspector.md I1–I3): a driving car picked with real

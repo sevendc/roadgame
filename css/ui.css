@@ -189,6 +189,23 @@ body.building #buildbar { display: flex; }
   font-weight: 600;
 }
 
+/* live build cost / validation reason while drawing or previewing */
+#cost {
+  position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%);
+  display: none;
+  background: rgba(16, 22, 28, 0.88);
+  border: 1px solid rgba(91, 155, 213, 0.55);
+  color: #cfe8ff;
+  border-radius: 8px;
+  padding: 5px 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#cost.show { display: block; }
+#cost.over { border-color: #d57a5b; color: #ffd9d2; background: rgba(60, 30, 28, 0.9); }
+
 #toast {
   position: absolute; top: 72px; left: 50%; transform: translateX(-50%);
   background: rgba(90, 47, 47, 0.92);
@@ -241,6 +258,8 @@ body.building #buildbar { display: flex; }
     padding: 6px 10px;
     max-width: calc(100vw - 20px);
   }
+
+  #cost { bottom: calc(156px + env(safe-area-inset-bottom, 0px)); font-size: 12px; }
 
   /* the toolbar vacated the left edge; Undo/Done live there, clear of the
      wrapped topbar and the bottom toolbar row */

@@ -36,8 +36,13 @@ camera.updateMatrixWorld();
 const net = createNetwork();
 let changed = 0;
 const econ = createEconomy(5000);
-const hud = { tool: 'street', toast: (msg) => { lastToast = msg; } };
+const hud = {
+  tool: 'street',
+  toast: (msg) => { lastToast = msg; },
+  setCost: (text, over = false) => { lastCost = { text, over }; },
+};
 let lastToast = '';
+let lastCost = { text: null, over: false };
 createBuildTools({
   scene, camera, domElement,
   getState: () => ({ net, segMeshes: new Map(), buildings: () => [], districtRects: () => [], controls: { enableZoom: true } }),
@@ -61,13 +66,16 @@ const budgetBefore = econ.budget;
 // drag from (-40,20) to (40,20)
 dispatch('pointerdown', screenOf(-40, 20));
 dispatch('pointermove', screenOf(0, 20));
+check('live cost preview shows the pending segment cost', lastCost.text === '$320' && !lastCost.over);
 dispatch('pointermove', screenOf(30, 20));
 dispatch('pointermove', screenOf(40, 20));
+check('live cost preview updates as the road grows', lastCost.text === '$640');
 dispatch('pointerup', screenOf(40, 20));
 
 check('segment committed', net.segments.size === segBefore + 1);
 check('budget charged 640', econ.budget === budgetBefore - 640);
 check('onChange fired', changed === 1);
+check('cost preview clears after commit', lastCost.text === null);
 
 // drawing the exact same line again is rejected ("road already here"), no charge
 const segMid = net.segments.size;

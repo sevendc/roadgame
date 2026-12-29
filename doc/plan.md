@@ -53,9 +53,10 @@ were already fixed** in PRs #5/#6 (commits `317212e`, `229fb3d`, `956e273`)
    during junction maneuvers (conflict resolution / lane transition).
 
 **UI (ui/):**
-9. Curve road drawing is not really working — should be its own tool
-   mode: straight roads and curve as separate, explicit modes (like
-   straight vs. dirt), not a drag modifier. (Folds into the GUI rework, M7.)
+9. ~~Curve road drawing is not really working~~ — **fixed 2026-12-29**:
+   curve drawing is now its own explicit tool mode (⌒ Curve road,
+   plan.md M7 first slice) instead of a wheel modifier on every road
+   tool; straight tools keep the wheel for the camera.
 
 **Feature requests:**
 10. One-way roads (1–2 lanes etc.) — directional lane restriction on the
@@ -1220,9 +1221,12 @@ additions — the toolbar grew tool-by-tool (roads, station, depot,
 bulldoze) and the interaction grammar is inconsistent (curve is a wheel
 modifier, not a tool; known issue #9). Candidate scope:
 
-- [ ] **Explicit tool modes** — straight / curve / dirt as separate
+- [x] **Explicit tool modes** — straight / curve / dirt as separate
       buttons (curve stops being a wheel-bend modifier on the straight
       tool); one active tool at a time with a shared cancel/undo grammar
+      *(done 2026-12-29: ⌒ Curve road builds the street type as an arc;
+      only the curve tool bends, straight tools keep wheel = camera
+      zoom)*
 - [ ] **Tool palette grouping** — roads (street/dirt/avenue/highway),
       lots (station/depot), actions (select/bulldoze) in visually
       distinct groups; touch layout keeps the single bottom row

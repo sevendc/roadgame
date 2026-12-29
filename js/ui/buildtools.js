@@ -8,10 +8,12 @@
 //    road is one continuous gesture. Esc ends the chain, Backspace undoes the
 //    last chained segment (full refund), clicking the anchor again ends it.
 //    On touch the HUD Undo/Done buttons do the same job.
-//  - Mouse wheel / trackpad two-finger scroll while dragging or while a chain
-//    is active bends the pending chord into a circular arc. Deltas are scaled
-//    by pixel distance (not per-event steps) so a notched wheel and a smooth
-//    trackpad both give gradual control; zoom stays suspended on mouse, but
+//  - Curve is its OWN tool mode (M7, known issue #9): only ⌒ Curve road
+//    bends — mouse wheel / trackpad two-finger scroll while dragging or while
+//    a chain is pending bends the chord into a circular arc. Deltas are
+//    scaled by pixel distance (not per-event steps) so a notched wheel and a
+//    smooth trackpad both give gradual control; zoom stays suspended on mouse
+//    for the curve tool only, and straight tools keep wheel = camera zoom.
 //    NOT on touch — there, pinch is the only zoom while chaining.
 //  - A successful drag commit also re-anchors a chain at its end, so
 //    drag → click → click continues the same road.
@@ -68,6 +70,12 @@ const DIRS = 8;           // 45° direction snapping
 const MAX_BEND = 0.45;    // max bulge as a fraction of chord length
 const BEND_STEP = 6;      // meters of bulge per 100 px of scroll (≈ one wheel notch)
 const CLICK_PX = 8;       // screen-space threshold that separates a click from a drag
+
+// M7 (owner idea 2026-12-29, known issue #9): curve drawing is its own tool
+// mode, not a hidden wheel modifier on every road tool. The curve tool builds
+// the standard street type; straight tools never bend and keep the wheel for
+// the camera.
+const roadTypeOf = (t) => (t === 'curve' ? 'street' : t);
 
 export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange, onSelectClick = null, onStationClick = null, onStationDoze = null }) {
   const raycaster = new THREE.Raycaster();
@@ -259,8 +267,9 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     chain = { anchor, tool: hud.tool, stack: chain ? chain.stack : [] };
     hud.setCost?.(null);
     setAnchorMarker(anchor);
-    // wheel now bends the pending segment instead of zooming
-    setZoomSuspended(true);
+    // only the curve tool bends: its wheel is the bulge control, everything
+    // else keeps wheel = camera zoom
+    setZoomSuspended(hud.tool === 'curve');
   }
 
   function reAnchor(p) {
@@ -319,11 +328,11 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       if (!r) { clearPreview(); return null; }
       pts = [r.a, r.b];
     }
-    const v = validateAll(getState().net, pts, hud.tool, getState().buildings(), getState().districtRects());
+    const v = validateAll(getState().net, pts, roadTypeOf(hud.tool), getState().buildings(), getState().districtRects());
     const affordable = v.ok && v.cost <= econ.budget;
-    showPreview(pts, hud.tool, affordable);
+    showPreview(pts, roadTypeOf(hud.tool), affordable);
     updatePathCost({ v });
-    return { pts, type: hud.tool, bend: bendVal, v };
+    return { pts, type: roadTypeOf(hud.tool), bend: bendVal, v };
   }
 
   // validate + charge + commit an evaluated path. Returns the commitPath
@@ -412,8 +421,9 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
         dragging = true;
         bend = 0;
         lastValid = null;
-        // the wheel now bends the road instead of zooming
-        setZoomSuspended(true);
+        // only the curve tool's wheel bends the road — straight tools keep
+        // wheel = zoom, so nothing to suspend there
+        setZoomSuspended(hud.tool === 'curve');
         if (isTouch(e)) setTouchCameraLock(true);
         const raw = constrainEnd(startPt, p);
         lastValid = evaluatePath(startPt, raw, bend);
@@ -538,14 +548,17 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     onChange();
   }
 
-  // mouse wheel / trackpad scroll bends the pending road (drag or chain) —
-  // zoom is suspended for mouse gestures (setZoomSuspended). Deltas are scaled
-  // by pixel distance so a smooth trackpad bends gradually instead of jumping
-  // a full step per tiny scroll event; a notched wheel notch (~100 px) bends
-  // the same 6 m as before. Per-event clamp keeps a momentum flick from
-  // teleporting the bulge to its limit.
+  // mouse wheel / trackpad scroll bends the pending road (drag or chain) — but
+  // ONLY for the curve tool (M7: curve is its own mode; straight tools never
+  // bend, so the wheel stays with the camera zoom there). Zoom is suspended
+  // for mouse curve gestures (setZoomSuspended). Deltas are scaled by pixel
+  // distance so a smooth trackpad bends gradually instead of jumping a full
+  // step per tiny scroll event; a notched wheel notch (~100 px) bends the same
+  // 6 m as before. Per-event clamp keeps a momentum flick from teleporting the
+  // bulge to its limit.
   const BEND_PER_PX = BEND_STEP / 100;
   function onWheel(e) {
+    if (hud.tool !== 'curve') return; // straight tools: zoom falls through to the camera
     const start = dragging ? startPt : (chain ? chain.anchor : null);
     if (!start) return;
     e.preventDefault();
@@ -620,12 +633,14 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   // right-click cancels the build tool — don't let the browser menu through
   domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
-  // chain hint, per input family (touch has no Esc/wheel/Backspace)
+  // chain hint, per tool and input family (touch has no Esc/wheel/Backspace)
   const coarsePointer = typeof matchMedia === 'function'
     && matchMedia('(pointer: coarse)').matches;
   const chainHintText = () => (coarsePointer
     ? 'Tap to continue the road · Done ends it · Pinch zooms'
-    : 'Click to continue the road · Wheel bends · Esc finishes · Backspace undoes');
+    : hud.tool === 'curve'
+      ? 'Click to continue the arc · Wheel bends it · Esc finishes · Backspace undoes'
+      : 'Click to continue the road · Esc finishes · Backspace undoes');
 
   return {
     // HUD Undo/Done buttons (also the touch path for Esc / Backspace)

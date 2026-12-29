@@ -1,7 +1,7 @@
 // HUD: top status bar, build toolbar, Undo/Done buildbar, toasts.
 
 // hint line differs between mouse/trackpad and touch screens
-const DESKTOP_HINT = '1) Pick a road type  2) Left-drag to build, or click-click-click to chain a road · Wheel: bend into a curve · Shift+drag: pan · Right-drag: rotate · Right-click: cancel · Backspace: undo';
+const DESKTOP_HINT = '1) Pick a road type  2) Left-drag to build, or click-click-click to chain a road · Curve tool: scroll bends the arc · Shift+drag: pan · Right-drag: rotate · Right-click: cancel · Backspace: undo';
 const TOUCH_HINT = '1) Pick a road type  2) Drag: build road · Tap-tap-tap: chain · Pinch: zoom + pan · Select tool: orbit';
 
 export function createHUD(onToolChange, onSpeedChange) {

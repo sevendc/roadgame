@@ -5,7 +5,9 @@
 > district nearby. The city is alive — the player is still just the traffic engineer
 > who connects it.
 
-Status: **G1 + G2 + G3 done 2026-12-27, G4 next** · Created 2026-12-22. Decisions below were
+Status: **G1 + G2 + G3 done 2026-12-27 · G4 deferred until after the
+feature milestones (plan.md M5/M6/M7 — balance tunes the finished
+feature set) · Created 2026-12-22.** Decisions below were
 confirmed with the project owner; revisit only if play-testing disagrees.
 G1/G2 implementation decisions (lattice origin, rate semantics, map rework,
 growth mechanics) are recorded in [plan.md](plan.md) §M2/G1–G2 and in the
@@ -170,8 +172,9 @@ This refactor also unblocks the M2 rush-hour work — worth doing first, standal
 
 ## 6. Player feedback (readability rules)
 
-- **Growth meter**: hover tooltip on a district zone (v1: also a tiny ring badge over
-  the zone center — same sprite tech as bubbles.js).
+- **Growth meter**: hover tooltip on a district zone *(done 2026-12-29 —
+  `js/ui/zoneTip.js`)*; v1: also a tiny ring badge over the zone center —
+  same sprite tech as bubbles.js — still open.
 - **Toast** on every growth: "Housing North grew — new blocks at the east side".
 - **New district**: big toast + pulsing zone ring + destination bubbles already waiting
   at the portals. The map asks to be connected; no menu needed.
@@ -273,13 +276,24 @@ This refactor also unblocks the M2 rush-hour work — worth doing first, standal
       test hooks; `test/growth.test.mjs` §13. Browser E2E §9b green with the
       new placement (bud landed 5 cells from every district).
 
-### G4 — Feedback & balance pass
+### G4 — Feedback & balance pass (deferred until after the feature milestones)
+> The balance pass tunes the finished feature set, so it waits for the
+> planned features (plan.md M5 graphics overhaul, M6 building inspector,
+> M7 GUI rework) — done below is what already shipped.
 - [x] Growth meter UI *(done early 2026-12-26)*: a subtle progress bar in a
       strip above each district's name plate (drawn into the same label
       canvas — below the plate it would sink under the terrain), fill =
       `meter/need`, redrawn on every growth tick (`growthTick` `onTick`
       hook → `citymesh.updateBars`). A full-but-stalled bar (capped /
-      landlocked district) simply stays full. Hover tooltip still open.
+      landlocked district) simply stays full.
+- [x] Hover tooltip *(done 2026-12-29)*: mouse-over a district's zone
+      patch → a cursor-following chip (`js/ui/zoneTip.js`) with name,
+      type, block count and the meter — stalled states (gridlock-paused /
+      landlocked / at the block cap) come from `growthStatus` in
+      core/growth.js, so UI and future HUD badges share one source of
+      truth. Hidden while build tools are active (the cost chip owns the
+      pointer then) and on touch pointers. `test/growth.test.mjs` §14
+      covers the statuses.
 - [ ] Tuning: `need` curve, resident scaling, type scores, caps
 - [ ] Objectives rework: growth-based goals ("grow the city to N blocks", "serve the
       first budding district within T") — replaces "connect all districts" where needed

@@ -180,6 +180,18 @@ export function createCityScene(scene, districts) {
   createInterstateEdge(scene);
   createMountains(scene);
 
+  // hover picking for the district tooltip (G4, growth.md §6): raycast the
+  // owned-cell zone patches and return the district under the NDC point.
+  // zoneParts is rebuilt by refreshDistricts, so the raycast always sees the
+  // live patches.
+  const raycaster = new THREE.Raycaster();
+  function pickZone(nx, ny, camera) {
+    raycaster.setFromCamera({ x: nx, y: ny }, camera);
+    const hit = raycaster.intersectObjects(zoneParts.flatMap((p) => p.zones), false)[0];
+    if (!hit) return null;
+    return zoneParts.find((p) => p.zones.includes(hit.object))?.district ?? null;
+  }
+
   return {
     water,
     update(dt, camera = null) {
@@ -190,6 +202,7 @@ export function createCityScene(scene, districts) {
     },
     refreshDistricts,
     updateBars,
+    pickZone,
   };
 }
 

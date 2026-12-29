@@ -213,6 +213,27 @@ body.building #buildbar { display: flex; }
 #cost.show { display: block; }
 #cost.over { border-color: #d57a5b; color: #ffd9d2; background: rgba(60, 30, 28, 0.9); }
 
+/* district hover tooltip (G4): follows the cursor over a district's zone patch */
+#zonetip {
+  position: absolute; z-index: 5;
+  display: none;
+  background: rgba(16, 22, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+#zonetip[hidden] { display: none; }
+#zonetip:not([hidden]) { display: block; }
+#zonetip b { color: #f2f5f7; font-size: 13px; }
+#zonetip .zt-type { color: #9aa7b2; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; margin-left: 6px; }
+#zonetip .zt-dim { color: #9aa7b2; font-variant-numeric: tabular-nums; }
+#zonetip .zt-warn { color: #ffb44d; font-variant-numeric: tabular-nums; }
+
 #toast {
   position: absolute; top: 72px; left: 50%; transform: translateX(-50%);
   background: rgba(90, 47, 47, 0.92);

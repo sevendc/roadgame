@@ -82,7 +82,7 @@ export function growthTick(growth, dem, net, graph, fleet, econ, dt, hooks = {},
     const arrivals = econ.arrivals.get(d.name) ?? 0;
     if (arrivals) econ.arrivals.set(d.name, 0);
     const total = d.growth.meter + arrivals;
-    if (total < d.growth.need) { d.growth.meter = total; continue; }
+    if (total < d.growth.need) { d.growth.meter = total; d.growth.landlocked = false; continue; }
     // capped or no buildable neighbour → the pressure BUDS a new district
     // (G3); only when nothing can bud does the meter pin ("landlocked")
     let cell = null;
@@ -91,10 +91,11 @@ export function growthTick(growth, dem, net, graph, fleet, econ, dt, hooks = {},
     }
     if (!cell) {
       const bud = budDistrict(growth, d, dem, net, stations);
-      if (bud) { d.growth.meter = 0; budded.push(bud); }
-      else d.growth.meter = d.growth.need;
+      if (bud) { d.growth.meter = 0; d.growth.landlocked = false; budded.push(bud); }
+      else { d.growth.meter = d.growth.need; d.growth.landlocked = true; }
       continue;
     }
+    d.growth.landlocked = false;
 
     // grow: annex the cell, add its missing border streets
     growInto(d, cell, net);
@@ -117,6 +118,21 @@ export function growthTick(growth, dem, net, graph, fleet, econ, dt, hooks = {},
   // renderers use this to refresh growth-meter UI
   hooks.onTick?.(growth.districts);
   return changed;
+}
+
+// Why a district's meter is (or isn't) moving — one source of truth for the
+// hover tooltip (growth.md §6) and any future HUD badge. Derived from live
+// growth state, no extra sim fields beyond the `landlocked` pin flag that
+// growthTick itself maintains:
+//   'paused'     gridlock guard (PAUSE_GRACE ticks of >30% fleet crawling)
+//   'landlocked' meter full, nothing to annex, nowhere left to bud
+//   'capped'     at the MAX_CELLS block cap — full meter buds instead
+//   'growing'    normal: arrivals keep filling the meter
+export function growthStatus(growth, d) {
+  if ((growth.pauseT.get(d.name) ?? 0) >= PAUSE_GRACE) return 'paused';
+  if (d.growth.landlocked) return 'landlocked';
+  if (d.cells.size >= MAX_CELLS) return 'capped';
+  return 'growing';
 }
 
 // is most of this district's fleet stuck crawling? (the frustration signal

@@ -34,6 +34,8 @@ import { ROAD_TYPES, roadWidth, laneOffset } from '../data/roads.js';
 import { VEHICLE_TYPES } from '../data/vehicles.js';
 
 export const STATION_COST = 1500;
+export const DEPOT_COST = 2000; // Service Depot (fuel.md F4)
+export const TOW_FEE = 25;      // flat fee per COMPLETED depot tow
 export const SLOTS = 3;        // concurrent refuelers per station (soft capacity)
 export const REFUEL_S = 8;     // gas slot time (s of sim)
 export const CHARGE_S = 16;    // EV slot time — charging is slower (fuel.md §3)
@@ -46,7 +48,10 @@ export const REFUEL_FEE = {
 };
 
 export function createService(rng = Math.random) {
-  return { stations: [], nextId: 1, rng, portals: null, pushers: [], nextPusherId: 1 };
+  // depotUnlocked (fuel.md F4): the Service Depot build tool unlocks when the
+  // FIRST Fuel & Charge station is placed — and stays unlocked even if that
+  // station is later bulldozed (the mechanic was learned)
+  return { stations: [], nextId: 1, rng, portals: null, pushers: [], nextPusherId: 1, depotUnlocked: false };
 }
 
 // lot half-extents for the obstacle check (the 19 × 14 m lot + margin)
@@ -133,25 +138,41 @@ export function canPlaceStation(net, x, z, buildings = []) {
   return { ok: true, anchorPt: { x: best.x, z: best.z } };
 }
 
-// Register a validated station: adds it to the registry and splits the
-// adjacent road at the driveway point through the normal ensureAnchors path.
-// The lane graph must be REBUILT by the caller afterwards (main.js onChange).
+// Register a validated lot (fuel station or service depot): adds it to the
+// registry and splits the adjacent road at the driveway point through the
+// normal ensureAnchors path. The lane graph must be REBUILT by the caller
+// afterwards (main.js onChange).
 export function placeStation(state, net, x, z, anchorPt) {
-  let n = state.stations.length + 1;
-  let name = `Fuel & Charge ${n}`;
-  while (state.stations.some((s) => s.name === name)) name = `Fuel & Charge ${++n}`;
+  state.depotUnlocked = true; // F4: any station unlocks the depot, permanently
+  return placeLot(state, net, x, z, anchorPt, 'fuel', 'Fuel & Charge', STATION_COST);
+}
+
+// Service Depot (fuel.md F4): the player-owned tow garage. One truck idles
+// inside (`ready = 1`); dispatchTow sends it before the municipal fallback and
+// every completed tow restores the ready count and pays TOW_FEE.
+export function placeDepot(state, net, x, z, anchorPt) {
+  return placeLot(state, net, x, z, anchorPt, 'depot', 'Service Depot', DEPOT_COST);
+}
+
+function placeLot(state, net, x, z, anchorPt, kind, prefix, costPaid) {
+  let n = state.stations.filter((s) => s.kind === kind).length + 1;
+  let name = `${prefix} ${n}`;
+  while (state.stations.some((s) => s.name === name)) name = `${prefix} ${++n}`;
   const st = {
     id: state.nextId++,
     name,
-    kind: 'fuel',
+    kind,
     x, z,
     anchorPt: { x: anchorPt.x, z: anchorPt.z },
-    costPaid: STATION_COST,
+    costPaid,
     // service stats (inspector): main.js stamps bornT = fleet.simT on placement
     served: 0,
     earned: 0,
     bornT: 0,
     log: [], // served-at timestamps — feeds the rolling "customers / hour"
+    // depots only: trucks available inside (1 at a time in v1); dispatch
+    // decrements, a completed drop restores it
+    ready: kind === 'depot' ? 1 : undefined,
   };
   state.stations.push(st);
   ensureAnchors(net, [{ name, anchors: [{ x: anchorPt.x, z: anchorPt.z }] }]);
@@ -232,10 +253,11 @@ export function serviceRate(st, simT) {
 // the first with a route wins (up to 4 tried — unreachable stations happen
 // when the player placed one across a broken network).
 export function nearestStation(state, net, graph, car, fleet) {
-  if (!state.stations.length) return null;
+  const fuels = state.stations.filter((s) => s.kind === 'fuel');
+  if (!fuels.length) return null;
   const edge = graph.edges.get(car.edgeId);
   if (!edge) return null;
-  const cands = state.stations
+  const cands = fuels
     .map((st) => ({ st, d: dist(car.x, car.z, st.x, st.z), load: stationLoad(state, st, fleet) }))
     .filter((c) => c.load < SLOTS)
     .sort((a, b) => a.d - b.d)
@@ -491,9 +513,12 @@ function earnFee(econ, typeKey) {
 
 // --- towing (F3, fuel.md §6) --------------------------------------------------------
 //
-// A car that ran dry strands on the shoulder; the municipal fallback tow (no
-// Service Depot exists until F4) spawns at the nearest highway portal, drives
-// to the car, HITCHES it (the car object despawns; its snapshot rides in
+// A car that ran dry strands on the shoulder; a tow collects it. F4: the
+// player's DEPOT truck goes first when one is ready (dispatchTow spawns it at
+// the depot's driveway anchor and pays TOW_FEE on completion); without a
+// depot (or while its truck is out) the municipal fallback spawns at the
+// nearest highway portal, drives to the car, HITCHES it (the car object
+// despawns; its snapshot rides in
 // truck.service.cargo and the renderer draws it on the flatbed), and delivers
 // it: to the nearest reachable STATION (re-enters as a parked refuel-stop car
 // → fee → tank full → the original trip resumes) or, when no station can be
@@ -508,9 +533,35 @@ function earnFee(econ, typeKey) {
 // main.js assigns `service.portals` (the demand portal-name Set) at boot.
 
 // Send a tow for one stranded car. Returns true when a truck is on its way.
+// F4: the player's depot fleet goes first — a depot with a ready truck whose
+// driveway anchor can route to the car spawns the truck at the DEPOT (the
+// municipal portal tow stays as the fallback for depot-less or out-of-truck
+// moments, and earns nothing).
 export function dispatchTow(state, fleet, graph, net, car) {
   const edge = graph.edges.get(car.parkEdgeId);
-  if (!edge || !state.portals?.size) return false;
+  if (!edge) return false;
+  const depots = state.stations
+    .filter((s) => s.kind === 'depot' && (s.ready ?? 0) > 0)
+    .map((st) => ({ st, d: dist(car.x, st.x, car.z, st.z) }))
+    .sort((a, b) => a.d - b.d);
+  for (const { st } of depots) {
+    const anchorKey = (net.anchors.get(st.name) ?? [])[0];
+    if (!anchorKey) continue;
+    // a null route also covers the car stranded on the edge ENDING at the
+    // depot's own driveway node: the truck simply drives out along that edge
+    // (same "already at the anchor" precedent as hitchCar's drop selection)
+    const route = anchorKey === edge.to
+      ? { edges: [edge.id], freeFlowTime: edge.length / Math.min(edge.speed, VEHICLE_TYPES.towTruck.maxSpeed) }
+      : findRoute(graph, VEHICLE_TYPES.towTruck, anchorKey, edge.to);
+    if (!route) continue;
+    const truck = spawnCar(fleet, graph, 'towTruck', route.edges, route.freeFlowTime, anchorKey, edge.to);
+    if (!truck) continue; // depot driveway blocked — try the next depot
+    truck.service = { role: 'tow', targetCarId: car.id, cargo: null, dropKind: null, dropStId: null, depotId: st.id };
+    st.ready--; // the garage is empty until this contract completes
+    car.towEnRoute = true;
+    return true;
+  }
+  if (!state.portals?.size) return false;
   // nearest portal anchor by euclidean distance
   const cands = [];
   for (const name of state.portals) {
@@ -533,8 +584,9 @@ export function dispatchTow(state, fleet, graph, net, car) {
 }
 
 // Phase A arrival hook for service vehicles: pickup (no cargo yet) or drop.
-export function serviceTowArrive(state, fleet, graph, net, truck, edge, lane) {
-  if (truck.service?.cargo) dropCargo(state, fleet, graph, net, truck, edge, lane);
+// `econ` pays the F4 tow fee on completed depot contracts.
+export function serviceTowArrive(state, fleet, graph, net, econ, truck, edge, lane) {
+  if (truck.service?.cargo) dropCargo(state, fleet, graph, net, econ, truck, edge, lane);
   else hitchCar(state, fleet, graph, net, truck, edge, lane);
 }
 
@@ -569,9 +621,11 @@ function hitchCar(state, fleet, graph, net, truck, edge, lane) {
   };
   despawn(fleet, target);
   truck.service.cargo = cargo;
-  // deliver to the nearest station with a route, else the nearest portal
+  // deliver to the nearest FUEL station with a route, else the nearest portal
+  // (the depot is not a drop point — it has no pumps; fuel.md F4)
   const drops = [];
   for (const st of state.stations) {
+    if (st.kind !== 'fuel') continue;
     const anchorKey = (net.anchors.get(st.name) ?? [])[0];
     if (!anchorKey) continue;
     // a null route just means the truck already stands at the anchor (the
@@ -650,9 +704,11 @@ function restrandCargo(fleet, cargo, edge, lane) {
 // The truck arrived at the drop with a hitched car: re-spawn it at a station
 // curb (parked refuel-stop car — the service tick pays the fee and resumes
 // the trip) or despawn it at a portal (leave-town flow, no fare). The truck
-// despawns either way; F4's depot will manage a persistent fleet.
-function dropCargo(state, fleet, graph, net, truck, edge, lane) {
+// despawns either way; a DEPOT truck's contract completion restores the
+// garage's ready count and pays the flat tow fee (fuel.md F4).
+function dropCargo(state, fleet, graph, net, econ, truck, edge, lane) {
   const cargo = truck.service.cargo;
+  const depotId = truck.service.depotId;
   if (truck.service.dropKind === 'station') {
     const st = state.stations.find((s) => s.id === truck.service.dropStId);
     if (st) {
@@ -681,7 +737,18 @@ function dropCargo(state, fleet, graph, net, truck, edge, lane) {
       fleet.byId.set(cargo.id, fleet.cars.at(-1));
     }
   }
-  // portal drop (or the station vanished mid-drive): the trip ends, no fare
+  // the trip ended (portal drop, or the station vanished mid-drive) — but a
+  // DEPOT truck's contract is complete either way: the garage count is
+  // restored (a fresh truck idles inside again) and the player earns the flat
+  // tow fee — the whole point of owning the depot (fuel.md §1)
+  const depot = depotId != null ? state.stations.find((s) => s.id === depotId) : null;
+  if (depot) {
+    depot.ready = Math.min(1, (depot.ready ?? 0) + 1);
+    depot.served++;
+    depot.earned += TOW_FEE;
+    depot.log.push(fleet.simT);
+    earn(econ, TOW_FEE, 'tow');
+  }
   despawn(fleet, truck);
 }
 
@@ -703,8 +770,9 @@ export const PUSH_CRAWL = 1.0;  // pushed-car creep speed (m/s)
 // Dispatch a pusher for one stranded car the tow could not reach. Returns
 // true when a guy is on his way (and the car is gated off the regen).
 export function dispatchPusher(state, fleet, graph, net, car) {
-  if (!state.stations.length) return false;
-  const st = state.stations
+  const fuels = state.stations.filter((s) => s.kind === 'fuel');
+  if (!fuels.length) return false;
+  const st = fuels
     .map((s) => ({ s, d: dist(car.x, s.x, car.z, s.z) }))
     .sort((a, b) => a.d - b.d)[0]?.s;
   if (!st) return false;

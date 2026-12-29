@@ -11,6 +11,7 @@ export function createEconomy(budget) {
                       // splits service income ('fuel', later 'tow') from fares
     simT: 0,
     fuelEarned: 0,    // fuel.md F2: refuel/charge fees (station income)
+    towEarned: 0,     // fuel.md F4: depot tow fees (depot income)
     // growth feed (G2, doc/growth.md §4): completed trips that CROSSED a
     // zone boundary fill the destination district's growth meter (ambient
     // self-loops don't — an unconnected district must not grow on its own
@@ -44,6 +45,7 @@ export function earn(econ, amount, kind = 'trip') {
   econ.budget += amount;
   econ.earned += amount;
   if (kind === 'fuel') econ.fuelEarned = (econ.fuelEarned ?? 0) + amount;
+  if (kind === 'tow') econ.towEarned = (econ.towEarned ?? 0) + amount;
   econ.events.push({ t: econ.simT, amt: amount, kind });
   while (econ.events.length && econ.events[0].t < econ.simT - 120) econ.events.shift();
 }

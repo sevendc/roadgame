@@ -3,7 +3,7 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2.6 + F3 towing done** · Last updated: 2026-12-28
+Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F4 + F3 towing done** · Last updated: 2026-12-29
 
 > Next up: **Growing Districts** — G1 (block lattice, runtime
 > district registry, type-based demand), G2 (growth engine + one-block
@@ -11,8 +11,9 @@ Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2.6 + F3 towing done** · L
 > G4 (feedback/balance pass) is next.
 > Design + milestones in [growth.md](growth.md).
 > Cross-game research on road systems: [research-road-systems.md](research-road-systems.md).
-> Next feature plan (after G3): **Fuel & Towing** — gas stations, EV charging,
-> per-car fuel, tow trucks: [fuel.md](fuel.md). Owner idea (2026-12-28): if a
+> Fuel & Towing plan is COMPLETE through F4 (F5 = balance/readability pass):
+> gas stations, EV charging, per-car fuel, tow trucks, the push guy, and the
+> Service Depot: [fuel.md](fuel.md). Owner idea (2026-12-28): if a
 > car runs dry and no service comes, a little guy walks over and **pushes the
 > car to the nearest gas station** (fuel.md §F3).
 > Companion UI plan: **Car Inspector** — select a car, route overlay, plate,
@@ -509,6 +510,44 @@ idea):
   E2E §12b (builds a highway connector in-page, strands a car, asserts the
   dispatch + gate) and deflaked §6/§10/§13 (waiting-demand poll, explicit
   save before the reload, station-reachable fuel car).
+
+### Fuel/F4 — the Service Depot (done 2026-12-29)
+
+Owner request ("garages for the service trucks"): the player-owned tow
+business. Depots share the station registry (`kind: 'depot'`, same placement
+tool family, same 19 × 14 lot + driveway anchor registration), so bulldozing,
+growth-overlap checks, savegame capture and rendering all carry over:
+
+- **`placeDepot`** (`js/core/service.js`): cost `DEPOT_COST` $2 000, name
+  "Service Depot n", `ready: 1` — the garage holds ONE truck as plain data
+  (no live idle vehicle to render; the closed roll-up doors read as "the
+  truck is inside"). Refuel routing (`nearestStation`) and tow drop selection
+  skip depots — a depot has no pumps and is never a delivery point.
+- **Unlock rule**: `service.depotUnlocked` flips on the FIRST fuel-station
+  placement and stays earned (bulldozing the station doesn't re-lock it);
+  captured/restored by the savegame. The HUD greys the 🔧 Depot button until
+  then (`hud.setDepotUnlocked`); clicking it while locked toasts the rule.
+- **Dispatch** (`dispatchTow`): depots with a ready truck go FIRST (nearest
+  first, `findRoute` from the depot's driveway anchor; a car stranded on the
+  edge ending at that anchor spawns the truck straight into the edge — same
+  "already at the anchor" precedent as the drop selection), the municipal
+  portal tow stays the fallback and earns nothing. The contract decrements
+  `ready`; `dropCargo` restores it (fresh truck inside again) and pays
+  `TOW_FEE` $25 through the new `economy.earn(econ, amt, 'tow')` counter
+  (`econ.towEarned`, savegame-persisted). Depot trucks that drop at a portal
+  earn the fee too — the contract completed.
+- **Render**: `createDepot(seed)` in houses.js (industrial garage box, two
+  roll-up doors facing the street with ribbed panels, livery stripe, office
+  with glass door, amber roof beacon, tall sign) — stations.js builds it from
+  the same lot pipeline with a 🔧 label.
+- **Inspector**: the station panel branches on kind — tows served, money
+  made, rolling tows/hour and trucks ready (0/1 while out on a contract).
+- **Tests**: `test/service.test.mjs` §1 (depot factory), §13 (placement,
+  unlock rule, nearestStation skips depots), §14 (depot dispatch → garage
+  empty → station drop → $25 tow income → ready restored → refuel chain),
+  §15 (empty garage → municipal fallback earns nothing), §16 (savegame
+  round-trip incl. the mid-contract empty garage); `serviceTowArrive` gained
+  the `econ` param (tow fees are paid at the drop).
 
 ### M2/G2 — The growth engine + one-block map (done 2026-12-26)
 

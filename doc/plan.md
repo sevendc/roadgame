@@ -5,10 +5,9 @@
 
 Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F4 + F3 towing done** · Last updated: 2026-12-29
 
-> Next up: **Growing Districts** — G1 (block lattice, runtime
-> district registry, type-based demand), G2 (growth engine + one-block
-> randomly-placed map) and G3 (budding new districts) are done;
-> G4 (feedback/balance pass) is next.
+> Next up: **feature work first, balance after** — the G4 feedback/balance
+> pass is deferred until the planned features are in (GUI rework M7,
+> graphics overhaul M5, building inspector M6, settings & audio).
 > Design + milestones in [growth.md](growth.md).
 > Cross-game research on road systems: [research-road-systems.md](research-road-systems.md).
 > Fuel & Towing plan is COMPLETE through F4 (F5 = balance/readability pass):
@@ -28,27 +27,15 @@ Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F4 + F3 towing done** · Las
 > effect individually toggleable (plan.md M5, lands with settings.md S1).
 > Feature plan: **Building Inspector** — select buildings in districts,
 > flavor stats panel (residents etc.): inspector.md I5.
+> Feature plan: **GUI Rework** — explicit tool modes (curve as its own
+> tool), grouped tool palette, consistent cost feedback, per-tool hints
+> (plan.md M7, owner idea 2026-12-29, scope draft).
 
-## Known issues (reported 2026-12-28 — recorded, no fixes yet)
+## Known issues (reported 2026-12-28 · triaged 2026-12-29)
 
-From the latest play session. Not fixed yet; items are grouped bugs-first,
-feature/polish requests last. Triage against the relevant systems:
-
-**Growth engine (growth.js / districts.js):**
-1. Districts grow over gas stations — annexation's no-roads rule checks
-   road interiors but not station lots; a grown street/lot can overrun a
-   placed station.
-2. Districts can grow into empty lots with no buildings — annexed cells
-   that contain only asphalt (empty/bulldozed lots) pass the checks and
-   end up as street + zero buildings.
-
-**Fuel/F2 (stations.js / houses.js / terrain):**
-3. Gas pump asphalt doesn't clip correctly to roads — the driveway
-   ribbon/apron seams against the road surface are visibly wrong
-   (over/under-hang at the junction).
-4. Gas stations can sometimes clip through terrain — lot placement vs.
-   the displaced ground height (related to the refreshDistricts
-   ground-rebuild ordering note in G2).
+From the latest play session. **Triage 2026-12-29: items 1–4, 7, 8, 11 and 13
+were already fixed** in PRs #5/#6 (commits `317212e`, `229fb3d`, `956e273`)
+— the list below was stale. Still open:
 
 **Traffic (traffic.js / fleet):**
 5. Cars still disappear sometimes — not fully root-caused; the earlier
@@ -57,23 +44,38 @@ feature/polish requests last. Triage against the relevant systems:
    during junction maneuvers (conflict resolution / lane transition).
 
 **UI (ui/):**
-7. No cost feedback — you can't see how much things cost (build tool
-   pricing not surfaced while drawing / before committing).
-8. District name plate + growth progress bar should sit mid-air at the
-   center of the district (floating billboard); currently it hugs the
-   side at ground level.
 9. Curve road drawing is not really working — should be its own tool
    mode: straight roads and curve as separate, explicit modes (like
-   straight vs. dirt), not a drag modifier.
+   straight vs. dirt), not a drag modifier. (Folds into the GUI rework, M7.)
 
 **Feature requests:**
 10. One-way roads (1–2 lanes etc.) — directional lane restriction on the
     road graph; would be really useful.
-11. The big interstate should run as far as the map goes — e.g. disappear
-    into a mountain tunnel at the edge, instead of stopping short.
-12. Water looks weird and is low detail — needs a better surface/shading.
-13. Distant mountains are ugly cones — replace with proper mountain-like
-    silhouettes.
+12. Water looks weird and is low detail — the reflection-shader water
+    (js/render/water.js) has existed since the first commit; the owner
+    still finds it unconvincing. A deeper pass (waves near shore, better
+    reflection blur/tint) can ride along with the M5 graphics overhaul.
+
+**Fixed (records):**
+- [x] 1 · Districts grew over gas stations — growth/bud cells now skip any
+      cell whose 10 m street-band footprint overlaps a station lot
+      (`317212e`, test/growth.test.mjs §station).
+- [x] 2 · Empty district lots (cells with buildings but zero placed) —
+      building layout moved to per-OWNED-CELL candidates
+      (`229fb3d`, test/buildings.test.mjs).
+- [x] 3 · Gas pump driveway/asphalt seams — driveways match the adjacent
+      road's width/lift/material (`317212e`).
+- [x] 4 · Stations clipped through terrain — lots seat on the highest
+      sampled ground with a foundation plinth and refresh after
+      terrain re-displacement (`317212e`).
+- [x] 7 · No cost feedback — live cost chip while drawing/chaining roads
+      and previewing stations, incl. over-budget + validation reason
+      (`317212e`).
+- [x] 8 · District name plate + growth bar now float mid-air at the
+      district centre (`317212e`).
+- [x] 11 · Interstate runs to the map edge into tunnel portals (`229fb3d`).
+- [x] 13 · Mountain cones replaced with irregular multi-peak meshes +
+      procedural sky dome (`229fb3d`, `956e273`).
 
 ## Implementation status
 
@@ -1149,7 +1151,9 @@ traffic state → citymesh/vehicles (interpolated every frame)
 ### M2 — The city lives
 - [x] Growth: growing districts per [growth.md](growth.md) — G1 (lattice +
       registry + type demand), G2 (growth engine, one-block map) and
-      G3 (budding) done; G4 feedback/balance remains
+      G3 (budding) done; **G4 (feedback/balance) deferred until after the
+      feature milestones below** — the balance pass tunes the finished
+      feature set, not a moving target
 - [ ] Demand generation + in-game clock + rush hour curve
 - [ ] Intersections: priority rules → adaptive lights
 - [ ] Economy payouts, HUD stats
@@ -1196,6 +1200,31 @@ panel shows flavor stats — e.g. how many people live there — derived
 deterministically from the building's placement seed (G2's
 seeded-placement rule means rebuilds keep the same numbers), not live sim
 state.
+
+### M7 — GUI rework (planned — owner idea 2026-12-29 · scope draft, confirm with owner)
+Rework the tool/HUD layer as one coherent pass instead of piecemeal
+additions — the toolbar grew tool-by-tool (roads, station, depot,
+bulldoze) and the interaction grammar is inconsistent (curve is a wheel
+modifier, not a tool; known issue #9). Candidate scope:
+
+- [ ] **Explicit tool modes** — straight / curve / dirt as separate
+      buttons (curve stops being a wheel-bend modifier on the straight
+      tool); one active tool at a time with a shared cancel/undo grammar
+- [ ] **Tool palette grouping** — roads (street/dirt/avenue/highway),
+      lots (station/depot), actions (select/bulldoze) in visually
+      distinct groups; touch layout keeps the single bottom row
+- [ ] **Road-type picker extension points** — the palette work above is
+      the landing spot for one-way roads (known issue #10) and lane
+      variants (1–2 lanes) when they land
+- [ ] **Feedback consistency** — every tool surfaces its cost + validity
+      the same way the road cost chip does today (buildtools setCost
+      path generalized)
+- [ ] **Hint line rework** — the bottom hint is a wall of text; split
+      per-tool contextual hints
+
+Anything broader than the tool layer (panels, topbar) needs owner input
+before planning. G4's hover tooltip (`js/ui/zoneTip.js`) already follows
+the new pattern: derived state + a self-contained DOM chip.
 
 ---
 

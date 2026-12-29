@@ -332,11 +332,19 @@ stranded car and **pushes it to the nearest gas station**. Design sketch:
   service? push speed (slow enough to be readable, fast enough not to clog)?
   what if the nearest station is bulldozed mid-push (fall back to limp regen)?
 
-- [ ] `towTruck` vehicle type + `cars.js` factory + hitched-car rendering
-- [ ] Arrival hook split (`onServiceArrive` / `onFuelArrive` / `onArrive`)
-- [ ] Hitch/despawn-cargo/drop flow; station drop (refuel → resume) and
-      portal drop (despawn, no fare); highway fallback tow (no depot)
-- [ ] Node test: full strand → tow → refuel → resume chain, deterministic
+- [x] `towTruck` vehicle type + `cars.js` factory (flat tilt bed, amber light
+      bar, beacons) + hitched-car rendering (`vehicles.js` writes the cargo
+      snapshot as extra instances on the flatbed)
+- [x] Arrival hook split (`onServiceArrive` / `onFuelArrive` / `onArrive`)
+- [x] Hitch/despawn-cargo/drop flow; station drop (re-enters as a parked
+      refuel-stop car → fee → the original trip resumes) and portal drop
+      (despawn, no fare); highway fallback tow (no depot). While a tow is en
+      route the stranded car's regen is gated off (`car.towEnRoute`);
+      unreachable cars stay ungated so the fail-safe keeps applying (§8.5)
+- [x] Node test: full strand → tow → refuel → resume chain, deterministic
+      (`test/service.test.mjs` §9–§11, plus the no-station portal drop and the
+      unreachable-strand fail-safe); `test/cars.test.mjs` towTruck specs;
+      browser E2E §12b (dispatch + regen gate)
 
 ### F4 — Service Depot
 - [ ] Depot building + unlock-after-first-station rule (toast)

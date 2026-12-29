@@ -3,7 +3,7 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2 done** · Last updated: 2026-12-28
+Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2.6 + F3 towing done** · Last updated: 2026-12-28
 
 > Next up: **Growing Districts** — G1 (block lattice, runtime
 > district registry, type-based demand), G2 (growth engine + one-block
@@ -455,6 +455,45 @@ Owner-requested follow-ups (fuel.md §F2.6):
   stat round-trip, new §8 bulldoze (registry/anchor/refund/fleet recovery);
   browser E2E §13 adds the select-station panel check and a real-bulldoze
   click (refund + registry + renderer cleared, shot 11c).
+
+### Fuel/F3 — towing (done 2026-12-28)
+
+Stranded cars are collected by the **municipal fallback tow** (no depot yet —
+F4 adds the persistent depot fleet):
+
+- **`towTruck`** (`js/data/vehicles.js` + `cars.js` factory: cab, flat tilt
+  bed, amber light bar + beacons; fare 0, the fuel drain skips service
+  cars). The hitched customer car renders ON the flatbed — `vehicles.js`
+  adds extra instance writes at the truck's pose + bed offset
+  (`car.service.cargo` snapshot rides along).
+- **Arrival hook split** (traffic.js Phase A): `car.service →
+  hooks.onServiceArrive` / `car.fuelStop → hooks.onFuelArrive` / else
+  `hooks.onArrive`. Phase A now iterates a SNAPSHOT of the fleet — the tow's
+  hitch despawns the stranded car at a lower index, and without the snapshot
+  the reverse loop re-processed the shifted truck twice in one pass (hitch +
+  drop fired in the same tick).
+- **Contract flow** (`service.js` §towing): the serviceTick scan dispatches
+  the nearest-portal tow to ungated stranded cars (10 s retry cadence);
+  the truck drives to the car's node, hitches (the car object despawns into
+  `cargo`, keeping the ORIGINAL trip — a pending refuel destination wins),
+  then delivers: nearest reachable **station** (the car re-enters as a
+  parked refuel-stop car → fee → tank full → original trip resumes) or, when
+  none is reachable, the nearest **portal** (despawn, no fare). The truck
+  despawns at the drop either way.
+- **Per-car regen gate**: `car.towEnRoute` gates the fuel-regen pass off for
+  towed cars (the trickle would wake them mid-contract); the broken-bubble
+  refresh moved out of the regen gate so towed cars keep theirs. Unreachable
+  cars are never gated — the dispatch just fails and the F1/F2.5 fail-safe
+  keeps applying until the network heals (fuel.md §8.5).
+- **main.js**: `service.portals = dem.portals` (the dispatch needs the
+  highway portal names) + the `onServiceArrive` wiring.
+- **Tests**: `test/service.test.mjs` §9 (strand → tow → hitch → station drop
+  → served → fee → original trip resumed), §10 (no station → portal drop,
+  both despawn), §11 (unreachable strand: no dispatch, no gate, fail-safe
+  wake intact); `test/cars.test.mjs` towTruck specs; browser E2E §12b
+  (builds a highway connector in-page, strands a car, asserts the dispatch
+  + gate) and deflaked §6/§10/§13 (waiting-demand poll, explicit save before
+  the reload, station-reachable fuel car).
 
 ### M2/G2 — The growth engine + one-block map (done 2026-12-26)
 

@@ -544,10 +544,9 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
       // release the junction slot once we've passed through it (into a different edge)
       if (car.crossNode && car.edgeId !== car.movFrom) {
         // clear of the box = center beyond the pad extent on this exit arm
-        // (the reverse twin edge of this segment carries the stop offset for
-        // this node's pad; it includes a +2 line margin we don't need here)
-        const revStop = graph.edges.get(`${edge.segId}#${1 - edge.dir}`)?.stopOff ?? 3;
-        const clearS = revStop > 3 ? revStop - 2 : 3;
+        // (the pad extent at this edge's FROM node, along this segment —
+        // includes a +2 line margin we don't need here)
+        const clearS = edge.stopOffFrom > 3 ? edge.stopOffFrom - 2 : 3;
         if (car.s > clearS) {
           releaseCrossing(car);
           // a landed car stuck in a queue just past the node must not hold the

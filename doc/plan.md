@@ -59,8 +59,12 @@ were already fixed** in PRs #5/#6 (commits `317212e`, `229fb3d`, `956e273`)
    tool; straight tools keep the wheel for the camera.
 
 **Feature requests:**
-10. One-way roads (1–2 lanes etc.) — directional lane restriction on the
-    road graph; would be really useful.
+10. ~~One-way roads (1–2 lanes etc.)~~ — **done 2026-12-29 (first slice)**:
+    the → One-way road type builds a single-lane street whose lane-graph
+    edge exists only in the draw direction — pathfinding, junctions and
+    parking all respect it for free; painted chevrons + a preview arrow
+    show the flow. Lane variants (2-lane one-ways) can extend the same
+    mechanism later.
 12. Water looks weird and is low detail — the reflection-shader water
     (js/render/water.js) has existed since the first commit; the owner
     still finds it unconvincing. A deeper pass (waves near shore, better
@@ -721,6 +725,26 @@ relaxing stepwise when crowded. Details + checklist in
   cascade headlessly (cell annexed, streets built, render rebuilt, zero
   console errors).
 
+### One-way roads — first slice (done 2026-12-29, known issue #10)
+- **`→ One-way` road type** ($5/m, single 3.5 m lane, 9.4 m ribbon,
+  street speed): `buildGraph` emits only the draw-direction lane edge, so
+  pathfinding, junction conflicts and parking respect the restriction for
+  free — no route can ever drive against it.
+- **Graph completeness fix**: the lane graph now instantiates EVERY network
+  node, even without outgoing edges (a one-way's far node has none —
+  `findRoute`'s target lookup silently missed it; also now the far node
+  exists as a legal arrival point).
+- **`edge.stopOffFrom`**: traffic's junction-clear check read the reverse
+  twin's stop offset (missing on one-ways); each edge now carries its own
+  from-node pad extent — identical values for two-way roads.
+- **Readability**: painted chevrons every ~14 m along the lane (new
+  triangle path in `stripsToGeometry`, auto up-facing winding), no center
+  line; a floating arrow at the pending road's midpoint shows the flow
+  BEFORE commit.
+- **Tests**: `test/oneway.test.mjs` (graph shape, route both ways, a car
+  end-to-end, T-junction turn rules, validation, chevron paint); wired
+  into `npm test`.
+
 ---
 
 ## 1. Elevator Pitch
@@ -789,6 +813,7 @@ traffic flow at any moment and react. Building is allowed mid-simulation.
 | City street     | $80       | 50 km/h   | 1+1                | Medium   | Full intersection support               |
 | Avenue/boulevard| $200      | 70 km/h   | 2+2 (median)       | High     | Buffered turn lanes at intersections    |
 | Highway         | $500      | 120 km/h  | 2+2+shoulder       | Very high| **No intersections** — on/off ramps only|
+| One-way street  | $50       | 50 km/h   | 1 (single dir)     | Medium   | **Done (M7 slice, 2026-12-29)** — flows the draw direction only |
 
 Rules:
 
@@ -1227,12 +1252,12 @@ modifier, not a tool; known issue #9). Candidate scope:
       *(done 2026-12-29: ⌒ Curve road builds the street type as an arc;
       only the curve tool bends, straight tools keep wheel = camera
       zoom)*
-- [ ] **Tool palette grouping** — roads (street/dirt/avenue/highway),
-      lots (station/depot), actions (select/bulldoze) in visually
+- [ ] **Tool palette grouping** — roads (street/dirt/avenue/highway/curve/
+      one-way), lots (station/depot), actions (select/bulldoze) in visually
       distinct groups; touch layout keeps the single bottom row
 - [ ] **Road-type picker extension points** — the palette work above is
-      the landing spot for one-way roads (known issue #10) and lane
-      variants (1–2 lanes) when they land
+      the landing spot for lane variants (2-lane one-ways extend the
+      one-way mechanism that shipped 2026-12-29)
 - [ ] **Feedback consistency** — every tool surfaces its cost + validity
       the same way the road cost chip does today (buildtools setCost
       path generalized)

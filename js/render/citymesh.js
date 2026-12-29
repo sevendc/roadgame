@@ -13,6 +13,11 @@ import { layoutDistrictBuildings } from './buildingLayout.js';
 // everything that sits ON the terrain samples the ground mesh's surface
 const terrainH = groundHeight;
 
+// Shared horizon / fog colour: the sky dome's horizon, the fog and the
+// fallback background all use it so distant terrain melts into the sky with
+// no visible white seam.
+export const SKY_HORIZON = 0xa9cbe8;
+
 // --- helpers -----------------------------------------------------------------
 
 function loadTexture(file, repeatX = 1, repeatY = 1, mirrored = false) {
@@ -28,8 +33,9 @@ function loadTexture(file, repeatX = 1, repeatY = 1, mirrored = false) {
 
 export function createCityScene(scene, districts) {
   // terrain: displaced plane following the height field (dense enough that roads
-  // sampled from the same surface never dip under it)
-  const SEG = 220, SIZE = 2600;
+  // sampled from the same surface never dip under it). The sheet reaches out to
+  // ±1600 m so the mountain rings sit on real terrain instead of a visible edge.
+  const SEG = 260, SIZE = 3200;
   const groundGeo = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG);
   groundGeo.rotateX(-Math.PI / 2);
   const pos = groundGeo.attributes.position;
@@ -51,7 +57,7 @@ export function createCityScene(scene, districts) {
   // blend bands and no visible repetition
   const groundTex = new THREE.TextureLoader().load('assets/textures/raw/grass.png');
   groundTex.wrapS = groundTex.wrapT = THREE.MirroredRepeatWrapping;
-  groundTex.repeat.set(520, 520);
+  groundTex.repeat.set(640, 640);
   groundTex.colorSpace = THREE.SRGBColorSpace;
   groundTex.anisotropy = 8;
   const ground = new THREE.Mesh(
@@ -62,6 +68,16 @@ export function createCityScene(scene, districts) {
   );
   ground.receiveShadow = true;
   scene.add(ground);
+
+  // distant ground skirt: fills the area beyond the terrain sheet (SIZE) so
+  // no background void shows below the horizon from edge / high views.
+  const skirt = new THREE.Mesh(
+    new THREE.CircleGeometry(5200, 64),
+    new THREE.MeshLambertMaterial({ color: 0x9fb07e })
+  );
+  skirt.rotation.x = -Math.PI / 2;
+  skirt.position.y = -2;
+  scene.add(skirt);
 
   // subtle grid on layer 1 (main camera renders it; the water reflection camera
   // only sees layer 0, so the river doesn't mirror the grid as crosshatch)
@@ -160,13 +176,17 @@ export function createCityScene(scene, districts) {
     buildZones(ds);
   }
 
+  const sky = createSky(scene);
   createInterstateEdge(scene);
   createMountains(scene);
 
   return {
     water,
-    update(dt) {
+    update(dt, camera = null) {
       water.update(dt); // advances wave/ripple time uniforms
+      // keep the sky sphere centred on the camera so it always surrounds the
+      // view (and stays inside the camera's far plane at any pan distance)
+      if (camera) sky.position.copy(camera.position);
     },
     refreshDistricts,
     updateBars,
@@ -226,6 +246,80 @@ function drawLabelBar(ctx, pct) {
 }
 
 // --- mountains -----------------------------------------------------------------
+
+// --- sky dome -------------------------------------------------------------------
+// Procedural sky map: zenith-to-horizon gradient, soft sun halo + disc, and a
+// faint cloud layer. Rendered on a big inward-facing sphere so it surrounds the
+// scene from every camera angle (and gets mirrored by the water reflection).
+function createSky(scene) {
+  const sunDir = new THREE.Vector3(180, 300, 120).normalize();
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uHorizon: { value: new THREE.Color(SKY_HORIZON) },
+      uMid: { value: new THREE.Color(0x6fa6d8) },
+      uZenith: { value: new THREE.Color(0x2d5f9e) },
+      uGround: { value: new THREE.Color(0x9fb07e) },
+      uSunDir: { value: sunDir },
+      uSunColor: { value: new THREE.Color(0xfff4d6) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uHorizon, uMid, uZenith, uGround, uSunColor, uSunDir;
+      varying vec3 vDir;
+
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+      float noise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash(i), b = hash(i + vec2(1.0, 0.0));
+        float c = hash(i + vec2(0.0, 1.0)), d = hash(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+
+      void main() {
+        vec3 dir = normalize(vDir);
+        float h = dir.y;
+        vec3 col;
+        if (h >= 0.0) {
+          float t = pow(clamp(h, 0.0, 1.0), 0.55);
+          col = mix(uHorizon, uMid, smoothstep(0.0, 0.5, t));
+          col = mix(col, uZenith, smoothstep(0.45, 1.0, t));
+          // cheap two-octave cloud wisps, fading at the horizon and zenith
+          vec2 cuv = dir.xz / (max(h, 0.05) + 0.28) * 1.4;
+          float c = noise(cuv * 1.7 + vec2(3.1, 1.7)) * 0.65
+                  + noise(cuv * 3.4 + vec2(-2.3, 4.9)) * 0.35;
+          float cloud = smoothstep(0.52, 0.78, c)
+            * smoothstep(0.02, 0.20, h) * (1.0 - smoothstep(0.70, 0.98, h));
+          col = mix(col, vec3(1.0, 1.0, 0.985), cloud * 0.5);
+        } else {
+          // below the horizon: muted haze/land tone (no white void under the map)
+          col = mix(uHorizon, uGround, smoothstep(0.0, -0.25, h));
+        }
+        float sd = max(dot(dir, normalize(uSunDir)), 0.0);
+        col += uSunColor * pow(sd, 180.0) * 1.1;                    // soft halo
+        col += uSunColor * smoothstep(0.9992, 0.9997, sd) * 1.4;   // sun disc
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(4200, 32, 16), mat);
+  sky.frustumCulled = false;
+  sky.renderOrder = -1000;
+  scene.add(sky);
+  return sky;
+}
 
 // --- distant mountains ----------------------------------------------------------
 // One mountain = an irregular multi-peak heightfield patch (not a single cone):
@@ -301,17 +395,39 @@ function createMountains(scene) {
   const rand = mulberry32(1337);
   const mat = new THREE.MeshLambertMaterial({ map: loadTexture('cliff.png', 3, 2), side: THREE.DoubleSide });
   const group = new THREE.Group();
-  const COUNT = 24;
-  for (let i = 0; i < COUNT; i++) {
-    const ang = (i / COUNT) * Math.PI * 2 + (rand() - 0.5) * 0.18;
-    const dist = 1400 + rand() * 500;
-    const h = 220 + rand() * 300;
-    const r = 180 + rand() * 150;
-    const mesh = new THREE.Mesh(mountainGeometry(rand, r, h), mat);
-    mesh.position.set(Math.cos(ang) * dist, -30, Math.sin(ang) * dist);
-    mesh.rotation.y = rand() * Math.PI;
-    group.add(mesh);
-  }
+  // Three overlapping rings (near ridges, mid range, far silhouette). Bases
+  // overlap all the way around the horizon so no sky/background shows between
+  // peaks, and no mountain is placed in front of the interstate tunnel mouths.
+  const rings = [
+    { count: 48, dMin: 1450, dMax: 1750, hMin: 170, hMax: 330, rMin: 190, rMax: 330 },
+    { count: 56, dMin: 1850, dMax: 2400, hMin: 250, hMax: 460, rMin: 280, rMax: 470 },
+    { count: 48, dMin: 2500, dMax: 3250, hMin: 340, hMax: 620, rMin: 400, rMax: 660 },
+  ];
+  rings.forEach((ring, ri) => {
+    for (let i = 0; i < ring.count; i++) {
+      const ang = (i / ring.count) * Math.PI * 2
+        + (ri % 2 ? Math.PI / ring.count : 0)
+        + (rand() - 0.5) * 0.12;
+      const h = ring.hMin + rand() * (ring.hMax - ring.hMin);
+      const r = ring.rMin + rand() * (ring.rMax - ring.rMin);
+      let dist = ring.dMin + rand() * (ring.dMax - ring.dMin);
+      let x = Math.cos(ang) * dist, z = Math.sin(ang) * dist;
+      // keep the tunnel mouths readable: push a mountain back if its base
+      // would swallow either portal
+      for (const sz of [-1, 1]) {
+        const dTunnel = Math.hypot(x - INTERSTATE_X, z - sz * MAP_EDGE_Z);
+        if (dTunnel < r + 70) {
+          dist += r + 70 - dTunnel;
+          x = Math.cos(ang) * dist;
+          z = Math.sin(ang) * dist;
+        }
+      }
+      const mesh = new THREE.Mesh(mountainGeometry(rand, r, h), mat);
+      mesh.position.set(x, -30, z);
+      mesh.rotation.y = rand() * Math.PI;
+      group.add(mesh);
+    }
+  });
   scene.add(group);
 }
 

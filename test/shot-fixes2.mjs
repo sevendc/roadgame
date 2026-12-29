@@ -51,6 +51,12 @@ try {
   await page.screenshot({ path: 'test/shots/fix-13-mountains-overview.png' });
   console.log('saved test/shots/fix-13-mountains-overview.png');
 
+  // low grazing view toward the sun: sky dome gradient, sun glow/disc, clouds
+  // and the mountain ring at the horizon
+  await lookAt({ x: 0, y: 0, z: 0 }, { x: 0, y: 22, z: -130 });
+  await page.screenshot({ path: 'test/shots/fix-sky.png' });
+  console.log('saved test/shots/fix-sky.png');
+
   // --- #11 tunnel close-ups (north + south) ----------------------------------
   for (const [side, name] of [[-1, 'north'], [1, 'south']]) {
     const gy = await page.evaluate(async (side) => {

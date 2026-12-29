@@ -525,9 +525,13 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
   // NOTE: parked-car reactivation lives in demand.js (parkedPhase) — residents
   // pick their next trip from the district demand matrix there.
 
-  // Phase A: transitions & arrivals & crossing release
-  for (let i = fleet.cars.length - 1; i >= 0; i--) {
-    const car = fleet.cars[i];
+  // Phase A: transitions & arrivals & crossing release.
+  // Iterates a SNAPSHOT: the arrival hooks may splice cars in or out of
+  // fleet.cars (a tow truck hitching despawns the stranded car at a lower
+  // index; a drop re-spawns it) — without the snapshot the reverse loop
+  // would re-process a shifted car twice in one pass.
+  const phaseA = fleet.cars.slice();
+  for (const car of phaseA) {
     if (car.mode === 'parked' || car.mode === 'stranded' || car.mode === 'refuel') continue;
     const edge = graph.edges.get(car.edgeId);
     if (!edge) { hooks.onBlocked?.(car); despawn(fleet, car); continue; }
@@ -558,6 +562,9 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
           // fuel-stop arrival (F2): the refuel service owns the parking +
           // slot timer; no fare, no resident re-roll
           if (car.fuelStop) { hooks.onFuelArrive?.(car, edge, lane); continue; }
+          // service vehicles (F3 tow trucks): pickup/drop dispatch lives in
+          // the service tick — no fare, no resident re-roll
+          if (car.service) { hooks.onServiceArrive?.(car, edge, lane); continue; }
           // arrived: pay out, then either leave the map (portal trip) or park
           // beside the road and wait for the next resident trip
           hooks.onArrive?.(car);
@@ -757,7 +764,7 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
     car.v = Math.max(0, car.v + acc * dt);
     car.s += car.v * dt;
     // fuel drains with distance driven (fuel.md F1) — idling/braking is free
-    if (car.fuel > 0) car.fuel = Math.max(0, car.fuel - (car.v * dt) / car.veh.range);
+    if (car.fuel > 0 && !car.service) car.fuel = Math.max(0, car.fuel - (car.v * dt) / car.veh.range);
 
     // sample render position
     const r = samplePath(car.container.pts, car.container.cum, Math.min(car.s, car.container.length));
@@ -799,18 +806,21 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
   //   false          : no regen at all — a tow is already on its way (fuel.md
   //                    F3 will pass this for cars with a tow en route).
   const regenMode = hooks.fuelRegen ?? true;
-  if (regenMode) {
-    const cap = regenMode === 'limp' ? FUEL_LIMP : 1;
-    for (const car of fleet.cars) {
-      if (car.mode !== 'stranded') continue;
-      if ((car.fuel ?? 0) < cap) car.fuel = Math.min(cap, (car.fuel ?? 0) + dt / FUEL_REGEN_S);
-      // keep the broken bubble visible, staggered by id so a mass breakdown
-      // doesn't eat the whole bubble pool
-      if ((fleet.simT + car.id) % 4 < dt) {
-        car.bubble = { kind: 'broken', until: fleet.simT + 2.4 };
-      }
-      if ((car.fuel ?? 0) >= cap) unstrandCar(fleet, graph, car);
+  for (const car of fleet.cars) {
+    if (car.mode !== 'stranded') continue;
+    // keep the broken bubble visible, staggered by id so a mass breakdown
+    // doesn't eat the whole bubble pool
+    if ((fleet.simT + car.id) % 4 < dt) {
+      car.bubble = { kind: 'broken', until: fleet.simT + 2.4 };
     }
+    // a tow truck or the push guy is handling this car (fuel.md F3): no
+    // self-recovery while service is en route — the trickle would wake it
+    // mid-contract
+    if (car.towEnRoute || car.pushEnRoute) continue;
+    if (!regenMode) continue;
+    const cap = regenMode === 'limp' ? FUEL_LIMP : 1;
+    if ((car.fuel ?? 0) < cap) car.fuel = Math.min(cap, (car.fuel ?? 0) + dt / FUEL_REGEN_S);
+    if ((car.fuel ?? 0) >= cap) unstrandCar(fleet, graph, car);
   }
 }
 

@@ -301,6 +301,53 @@ function createHeavyTruck(typeKey, seed) {
   return { parts };
 }
 
+// Tow truck (fuel.md F3): service cab + flat tilt bed, amber light bar and
+// beacons. The hitched customer car renders on the bed (vehicles.js adds an
+// extra slot write at the bed pose).
+function createTowTruck(typeKey, seed) {
+  const v = VEHICLE_TYPES[typeKey];
+  const rng = mulberry32(seed);
+  const l = v.length, w = v.width, h = v.h;
+  const wheelR = 0.42;
+  const wheelW = 0.3;
+  const parts = [];
+
+  addWheels(parts, { w, wheelR, wheelW, axles: [l * 0.3, -l * 0.25, -l * 0.38] });
+  // cab (front)
+  const cabZ = l / 2 - 0.9;
+  parts.push(P('box', 'body', [0, wheelR + 0.8, cabZ], [w, 1.5, 1.8]));
+  parts.push(P('box', 'glass', [0, wheelR + 1.08, l / 2 - 0.12], [w * 0.86, 0.5, 0.08]));
+  addMirrors(parts, { w, y: wheelR + 1.05, z: l / 2 - 0.55, mw: 0.12 });
+  // flat tilt bed (dark steel, slightly narrower than the cab)
+  const bedLen = l * 0.55;
+  const bedZ = -l * 0.17;
+  const bedY = wheelR + 0.55;
+  parts.push(P('box', 'accent', [0, bedY, bedZ], [w * 0.96, 0.16, bedLen], { color: 0x3a3f46 }));
+  for (const sx of [-1, 1]) { // bed side rails
+    parts.push(P('box', 'trim', [sx * (w * 0.48 + 0.02), bedY + 0.11, bedZ], [0.05, 0.22, bedLen * 0.96]));
+  }
+  // under-bed chassis + rear step
+  parts.push(P('box', 'trim', [0, wheelR + 0.25, bedZ], [w * 0.8, 0.2, bedLen * 0.9]));
+  parts.push(P('box', 'trim', [0, wheelR + 0.08, bedZ - bedLen / 2 - 0.06], [w * 0.9, 0.14, 0.12]));
+  // amber light bar across the cab roof + bed beacons
+  parts.push(P('box', 'light', [0, wheelR + 1.62, cabZ], [w * 0.8, 0.12, 0.2]));
+  for (const sx of [-1, 1]) {
+    parts.push(P('box', 'light', [sx * w * 0.3, bedY + 0.28, bedZ + bedLen / 2 - 0.1], [0.09, 0.09, 0.09]));
+  }
+  addLights(parts, { w, y: wheelR + 0.3, zF: l / 2 - 0.02, zR: bedZ - bedLen / 2 - 0.04, hx: 0.3 });
+  addBumpers(parts, { w, y: wheelR + 0.05, zF: l / 2 - 0.02, zR: bedZ - bedLen / 2 - 0.05, hB: 0.16 });
+
+  if (rng() < 0.5) { // winch / tool rack behind the cab
+    parts.push(P('box', 'trim', [0, bedY + 0.2, bedZ + bedLen / 2 - 0.15], [w * 0.6, 0.24, 0.18]));
+  }
+  if (rng() < 0.4) { // company stripe along the bed rail
+    for (const sx of [-1, 1]) {
+      parts.push(P('box', 'accent', [sx * (w * 0.48 + 0.035), bedY + 0.02, bedZ], [0.02, 0.1, bedLen * 0.9], { color: pick(ACCENTS, rng) }));
+    }
+  }
+  return { parts };
+}
+
 // --- palettes (accents / cargo / trailer liveries) ---------------------------------
 
 const ACCENTS = [0xf2f2f2, 0x22262b, 0xd9534f, 0x4f8ed9, 0xe8b93c, 0x2ec4b6, 0x6a4f8f];
@@ -316,6 +363,7 @@ const FACTORIES = {
   van: createVan,
   boxTruck: createBoxTruck,
   heavyTruck: createHeavyTruck,
+  towTruck: createTowTruck,
 };
 
 // Build one vehicle: same (type, seed) ⇒ same part list.

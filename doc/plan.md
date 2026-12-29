@@ -3,7 +3,7 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2 done** · Last updated: 2026-12-28
+Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2.6 + F3 towing done** · Last updated: 2026-12-28
 
 > Next up: **Growing Districts** — G1 (block lattice, runtime
 > district registry, type-based demand), G2 (growth engine + one-block
@@ -456,6 +456,60 @@ Owner-requested follow-ups (fuel.md §F2.6):
   browser E2E §13 adds the select-station panel check and a real-bulldoze
   click (refund + registry + renderer cleared, shot 11c).
 
+### Fuel/F3 — towing + the push guy (done 2026-12-28)
+
+Stranded cars are collected by the **municipal fallback tow** (no depot yet —
+F4 adds the persistent depot fleet); when the tow **cannot reach** the car
+(no portal route — the way to the highway blocked or nonexistent), the
+**push guy** walks it to the nearest station instead (fuel.md F3.5, owner
+idea):
+
+- **`towTruck`** (`js/data/vehicles.js` + `cars.js` factory: cab, flat tilt
+  bed, amber light bar + beacons; fare 0, the fuel drain skips service
+  cars). The hitched customer car renders ON the flatbed — `vehicles.js`
+  adds extra instance writes at the truck's pose + bed offset
+  (`car.service.cargo` snapshot rides along).
+- **Arrival hook split** (traffic.js Phase A): `car.service →
+  hooks.onServiceArrive` / `car.fuelStop → hooks.onFuelArrive` / else
+  `hooks.onArrive`. Phase A now iterates a SNAPSHOT of the fleet — the tow's
+  hitch despawns the stranded car at a lower index, and without the snapshot
+  the reverse loop re-processed the shifted truck twice in one pass (hitch +
+  drop fired in the same tick).
+- **Contract flow** (`service.js` §towing): the serviceTick scan dispatches
+  the nearest-portal tow to ungated stranded cars (10 s retry cadence);
+  the truck drives to the car's node, hitches (the car object despawns into
+  `cargo`, keeping the ORIGINAL trip — a pending refuel destination wins),
+  then delivers: nearest reachable **station** (the car re-enters as a
+  parked refuel-stop car → fee → tank full → original trip resumes) or, when
+  none is reachable, the nearest **portal** (despawn, no fare). The truck
+  despawns at the drop either way.
+- **Per-car regen gate**: `car.towEnRoute` gates the fuel-regen pass off for
+  towed cars (the trickle would wake them mid-contract); the broken-bubble
+  refresh moved out of the regen gate so towed cars keep theirs. Unreachable
+  cars are never gated — the dispatch just fails and the F1/F2.5 fail-safe
+  keeps applying until the network heals (fuel.md §8.5).
+- **The push guy (F3.5, owner idea)**: when `dispatchTow` finds no portal
+  route, `dispatchPusher` sends a pedestrian from the nearest station — he
+  walks the shoulder path in reverse (`PUSH_SPEED` 1.6 m/s), then pushes the
+  car along the shoulder (offset polylines built from the lane graph, never
+  in the lane, `PUSH_CRAWL` 1.0 m/s) to the station curb, where
+  `serviceFuelArrive` takes over (drive-in → fee → original trip). Free
+  service; the guy lives in `service.pushers` (plain data) and renders via
+  `js/render/pushguy.js`. The scan's contract validation lifts stale
+  tow/push gates (despawned truck, vanished pusher, reloaded save).
+- **main.js**: `service.portals = dem.portals` (the dispatch needs the
+  highway portal names) + the `onServiceArrive` wiring +
+  `pusherFx.sync(service.pushers)` in the render loop.
+- **Tests**: `test/service.test.mjs` §9 (strand → tow → hitch → station drop
+  → served → fee → original trip resumed), §10 (no station → portal drop,
+  both despawn), §11 (unreachable strand: no dispatch, no gate, fail-safe
+  wake intact), §12 (tow-unreachable → push guy walks → pushes along the
+  shoulder → drive-in → fee → original trip resumed) + §12b (stale gate
+  lifted and re-dispatched); `test/cars.test.mjs` towTruck specs; browser
+  E2E §12b (builds a highway connector in-page, strands a car, asserts the
+  dispatch + gate) and deflaked §6/§10/§13 (waiting-demand poll, explicit
+  save before the reload, station-reachable fuel car).
+
 ### M2/G2 — The growth engine + one-block map (done 2026-12-26)
 
 The prerequisite refactor from [growth.md](growth.md) (design decisions live
@@ -541,6 +595,13 @@ its meter — the pressure **buds a brand-new district** nearby
   after minutes of software WebGL in this environment — the suite now runs
   full Chromium (`channel: 'chromium'`, `--disable-dev-shm-usage`) and polls
   for sim events instead of fixed wall-clock waits.)*
+
+**Play-test revision (2026-12-28, owner feedback):** growth no longer
+marches toward the busiest anchor — `chooseCell` is shape-weighted (compact
+blobs; 1×3 / L-shapes allowed, strips unlikely) and `findBudSite` spawns
+buds at a random site ≥ 5 lattice cells (200 m) from EVERY district,
+relaxing stepwise when crowded. Details + checklist in
+[growth.md](growth.md) "Play-test revisions"; `test/growth.test.mjs` §12/§13.
 
 
 

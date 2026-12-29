@@ -9,6 +9,7 @@ import { createCamera } from './render/camera.js';
 import { createCityScene, rebuildRoads, disposeRoads, createTrees, createBuildings } from './render/citymesh.js';
 import { createVehicleRenderer } from './render/vehicles.js';
 import { createStationRenderer } from './render/stations.js';
+import { createPusherRenderer } from './render/pushguy.js';
 import { createBubbles } from './render/bubbles.js';
 import { createInspector } from './ui/inspector.js';
 import { createHUD } from './ui/hud.js';
@@ -21,7 +22,7 @@ import { setFlatZones } from './core/terrain.js';
 import { mulberry32 } from './core/math2d.js';
 import { createFleet, trafficStep, repairFleet } from './core/traffic.js';
 import { createDemand, demandTick, seedResidents, refreshDemand } from './core/demand.js';
-import { createService, serviceTick, serviceFuelArrive, stationHolders, placeStation, removeStation, stationAt, canPlaceStation, STATION_COST } from './core/service.js';
+import { createService, serviceTick, serviceFuelArrive, serviceTowArrive, stationHolders, placeStation, removeStation, stationAt, canPlaceStation, STATION_COST } from './core/service.js';
 import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime, charge, refund } from './core/economy.js';
 import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.js';
 
@@ -80,6 +81,9 @@ const fleet = createFleet();
 const dem = createDemand(map, districts);
 // roadside service (fuel.md F2): player-placed Fuel & Charge stations
 const service = createService(mulberry32(seed ^ 0x2f1b3a7d));
+// towing (fuel.md F3): the municipal fallback tow spawns at the highway
+// portals — the demand portal-name set marks them
+service.portals = dem.portals;
 // growth engine (G2): delivered arrivals make districts annex adjacent cells
 const growth = createGrowth(districts, mulberry32(seed ^ 0x9e3779b9));
 // restore the saved session (if any) — segments with stable ids, districts,
@@ -236,6 +240,8 @@ const trees = createTrees(scene, net, districts);
 // Fuel & Charge stations (player-placed, fuel.md F2)
 const stationRenderer = createStationRenderer(scene);
 stationRenderer.sync(service.stations, net);
+// the push guy (fuel.md owner idea): tiny pedestrian pool for service.pushers
+const pusherFx = createPusherRenderer(scene);
 // static parked cars: seeded by the session so a restored save renders the
 // same parked fleet (cosmetic, but restores should match)
 vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
@@ -325,6 +331,7 @@ window.__game = {
   inspector,
   service,
   stationRenderer,
+  rebuildNetwork, // test handle: rebuild graph + renderers after raw net edits
   camera: cam.camera,
   controls: cam.controls,
   cityFx,
@@ -368,6 +375,7 @@ function frame() {
 
   vehicles.sync(fleet, dem.waitingCars);
   bubbles.sync(fleet, dem.waitingCars, fleet.simT);
+  pusherFx.sync(service.pushers);
   cam.update(dt);
   inspector.tick(dt);
   cityFx.update(dt);
@@ -411,6 +419,9 @@ function stepSim(dt) {
     onArrive: (car) => { onTrip(econ, car, fleet.simT); },
     // a car arriving at its refuel stop parks there instead of paying a fare
     onFuelArrive: (car, edge, lane) => { serviceFuelArrive(service, fleet, car, edge, lane); },
+    // a service vehicle (F3 tow truck) arriving at its contract node: hitch
+    // the stranded car or drop the cargo (station curb / portal)
+    onServiceArrive: (car, edge, lane) => { serviceTowArrive(service, fleet, graph, net, car, edge, lane); },
     onBlocked: () => {},
     // stranded-car recovery mode (fuel.md F1/F2): full trickle-charge fail-safe
     // while NO station exists; once one does, a stranded car charges only a

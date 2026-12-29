@@ -18,6 +18,9 @@ import { ROAD_TYPES, roadWidth, laneOffset } from '../data/roads.js';
 import { createVehicle } from './cars.js';
 
 const MAX_VEHICLES = 1800; // safety cap on vehicles rendered per frame
+// flatbed top height of the tow truck (matches the bed part in cars.js:
+// wheelR 0.42 + bed 0.55 + plank half 0.08)
+const BED_TOP = 1.05;
 
 // road crest at a position: sample the ground across the car's width so cars
 // ride the same embankment crest the road ribbon uses (+ road lift 0.22)
@@ -133,7 +136,7 @@ export function createVehicleRenderer(scene) {
   const partColor = new THREE.Color();
 
   function writeVehicle(v) {
-    const y = crestY(v.x, v.z, v.hx, v.hz, v.half);
+    const y = crestY(v.x, v.z, v.hx, v.hz, v.half) + (v.yOff ?? 0);
     carM.makeRotationY(v.angle);
     carM.setPosition(v.x, y, v.z);
     tmpColor.setHex(v.color);
@@ -174,6 +177,20 @@ export function createVehicleRenderer(scene) {
         hx: car.hx, hz: car.hz, half: Math.max(3, car.veh.width),
         seed: seedForId(car.id),
       });
+      // hitched customer car (F3 tow): extra slot write on the flatbed —
+      // behind the cab, raised to the bed top, facing the truck's heading
+      const cargo = car.service?.cargo;
+      if (cargo) {
+        const lz = -car.veh.length * 0.17;
+        list.push({
+          type: cargo.type, color: cargo.color,
+          x: car.x + lz * car.hx, z: car.z + lz * car.hz,
+          angle: Math.atan2(car.hx, car.hz),
+          hx: car.hx, hz: car.hz, half: Math.max(3, cargo.veh.width),
+          seed: seedForId(cargo.id),
+          yOff: BED_TOP - 0.22, // crestY adds the road lift; the bed sits on top
+        });
+      }
     }
     const pushStatic = (p) => {
       const v = VEHICLE_TYPES[p.type];

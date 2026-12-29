@@ -28,9 +28,10 @@ import {
   projectPointPath, pathCum, pathLength, samplePath, smoothPath, dist, clamp,
 } from './math2d.js';
 import { isWater, height } from './terrain.js';
-import { parkCar, releaseCrossing, FUEL_LOW } from './traffic.js';
+import { parkCar, releaseCrossing, spawnCar, despawn, FUEL_LOW } from './traffic.js';
 import { earn } from './economy.js';
-import { ROAD_TYPES, roadWidth } from '../data/roads.js';
+import { ROAD_TYPES, roadWidth, laneOffset } from '../data/roads.js';
+import { VEHICLE_TYPES } from '../data/vehicles.js';
 
 export const STATION_COST = 1500;
 export const SLOTS = 3;        // concurrent refuelers per station (soft capacity)
@@ -45,7 +46,7 @@ export const REFUEL_FEE = {
 };
 
 export function createService(rng = Math.random) {
-  return { stations: [], nextId: 1, rng };
+  return { stations: [], nextId: 1, rng, portals: null, pushers: [], nextPusherId: 1 };
 }
 
 // lot half-extents for the obstacle check (the 19 × 14 m lot + margin)
@@ -451,6 +452,34 @@ export function serviceTick(state, fleet, graph, net, econ, dt) {
     if (!pick) continue; // keep driving — the pump bubble is already showing
     insertFuelStop(car, pick.st, pick.anchorKey, pick.route);
   }
+  // 4. service contract validation (F3/F3.5): a tow truck that despawned
+  //    without completing (route blocked mid-drive, network edit) or a
+  //    savegame reloaded mid-contract must not leave a stranded car gated
+  //    forever — lift the gate and let the scan re-dispatch
+  for (const car of fleet.cars) {
+    if (car.mode !== 'stranded') continue;
+    if (car.towEnRoute && !fleet.cars.some((c) => c.service?.role === 'tow'
+        && c.service.targetCarId === car.id && !c.service.cargo)) {
+      car.towEnRoute = null;
+    }
+    if (car.pushEnRoute && !state.pushers.some((p) => p.carId === car.id)) {
+      car.pushEnRoute = null;
+    }
+  }
+  // 5. dispatch: the municipal tow collects stranded cars; when NO portal
+  //    route reaches the car (the way to the highway blocked/nonexistent),
+  //    the push guy recovers it to the nearest station instead (owner idea).
+  //    Unreachable-and-stationless cars are not gated — the fail-safe regen
+  //    keeps applying (§8.5, no fail state in this game).
+  for (const car of fleet.cars) {
+    if (car.mode !== 'stranded' || car.towEnRoute || car.pushEnRoute || car.service) continue;
+    if ((car.towT ?? 0) > fleet.simT) continue;
+    car.towT = fleet.simT + 10;
+    if (dispatchTow(state, fleet, graph, net, car)) continue;
+    dispatchPusher(state, fleet, graph, net, car);
+  }
+  // pushers advance every frame: walk (station → car) → push → drive-in
+  for (const p of [...state.pushers]) advancePusher(state, fleet, graph, net, p, dt);
 }
 
 // fees flow through economy.earn as kind 'fuel' income; returns the amount
@@ -458,4 +487,342 @@ function earnFee(econ, typeKey) {
   const amt = REFUEL_FEE[typeKey] ?? 10;
   earn(econ, amt, 'fuel');
   return amt;
+}
+
+// --- towing (F3, fuel.md §6) --------------------------------------------------------
+//
+// A car that ran dry strands on the shoulder; the municipal fallback tow (no
+// Service Depot exists until F4) spawns at the nearest highway portal, drives
+// to the car, HITCHES it (the car object despawns; its snapshot rides in
+// truck.service.cargo and the renderer draws it on the flatbed), and delivers
+// it: to the nearest reachable STATION (re-enters as a parked refuel-stop car
+// → fee → tank full → the original trip resumes) or, when no station can be
+// reached, to the nearest PORTAL (the trip ends, no fare — car and truck
+// despawn). The truck despawns at the drop either way; the dispatch scan
+// below sends a fresh one when another car strands.
+//
+// While a tow is en route the stranded car's fuel-regen is gated OFF
+// (car.towEnRoute, traffic.js regen pass) so the car cannot wake mid-contract.
+// Unreachable cars are NOT gated: the dispatch fails and the fail-safe regen
+// keeps applying until the network heals (fuel.md §8.5 — no fail state).
+// main.js assigns `service.portals` (the demand portal-name Set) at boot.
+
+// Send a tow for one stranded car. Returns true when a truck is on its way.
+export function dispatchTow(state, fleet, graph, net, car) {
+  const edge = graph.edges.get(car.parkEdgeId);
+  if (!edge || !state.portals?.size) return false;
+  // nearest portal anchor by euclidean distance
+  const cands = [];
+  for (const name of state.portals) {
+    for (const key of net.anchors.get(name) ?? []) {
+      const n = graph.nodes.get(key);
+      if (n) cands.push({ key, d: dist(car.x, n.x, car.z, n.z) });
+    }
+  }
+  cands.sort((a, b) => a.d - b.d);
+  for (const c of cands) {
+    const route = findRoute(graph, VEHICLE_TYPES.towTruck, c.key, edge.to);
+    if (!route) continue;
+    const truck = spawnCar(fleet, graph, 'towTruck', route.edges, route.freeFlowTime, c.key, edge.to);
+    if (!truck) continue; // portal entry blocked — try the next one
+    truck.service = { role: 'tow', targetCarId: car.id, cargo: null, dropKind: null, dropStId: null };
+    car.towEnRoute = true;
+    return true;
+  }
+  return false;
+}
+
+// Phase A arrival hook for service vehicles: pickup (no cargo yet) or drop.
+export function serviceTowArrive(state, fleet, graph, net, truck, edge, lane) {
+  if (truck.service?.cargo) dropCargo(state, fleet, graph, net, truck, edge, lane);
+  else hitchCar(state, fleet, graph, net, truck, edge, lane);
+}
+
+// The truck stands at the end of `edge`; continue with a fresh leg.
+function insertTruckRoute(truck, edge, r) {
+  truck.route = [edge.id, ...r.edges];
+  truck.edgeIdx = 0;
+}
+
+function hitchCar(state, fleet, graph, net, truck, edge, lane) {
+  const target = fleet.byId.get(truck.service.targetCarId);
+  const reject = !target || target.mode !== 'stranded' || target.parkNode !== edge.to;
+  if (reject) {
+    if (typeof process !== 'undefined' && process.env?.TOW_DEBUG) console.log('[hitchCar] REJECT');
+    // the car woke up, was served, or the network changed mid-drive — the
+    // contract is void; the dispatch scan re-sends while the car still needs
+    // a tow (the regen gate is lifted with the flag)
+    if (target) target.towEnRoute = null;
+    despawn(fleet, truck);
+    return;
+  }
+  // hitch: the stranded car object despawns; the snapshot keeps the ORIGINAL
+  // trip (a low-fuel reroute's parked destination wins over the stop node)
+  const cargo = {
+    id: target.id, type: target.type, color: target.color, veh: target.veh,
+    destNode: target.refuelDestNode ?? target.destNode,
+    originNode: target.originNode,
+    originDistrict: target.originDistrict,
+    destDistrict: target.destDistrict,
+    exitTrip: target.exitTrip,
+    freeFlowTime: target.freeFlowTime,
+  };
+  despawn(fleet, target);
+  truck.service.cargo = cargo;
+  // deliver to the nearest station with a route, else the nearest portal
+  const drops = [];
+  for (const st of state.stations) {
+    const anchorKey = (net.anchors.get(st.name) ?? [])[0];
+    if (!anchorKey) continue;
+    // a null route just means the truck already stands at the anchor (the
+    // station is right here) — an immediate drop is valid
+    const r = anchorKey === edge.to
+      ? { edges: [], freeFlowTime: 0 }
+      : findRoute(graph, truck.veh, edge.to, anchorKey);
+    if (r) drops.push({ st, anchorKey, d: dist(truck.x, st.x, truck.z, st.z), r });
+  }
+  drops.sort((a, b) => a.d - b.d);
+  if (drops.length) {
+    truck.service.dropKind = 'station';
+    truck.service.dropStId = drops[0].st.id;
+    truck.destNode = drops[0].anchorKey;
+    insertTruckRoute(truck, edge, drops[0].r);
+    return;
+  }
+  const portal = nearestPortalDrop(state, graph, net, edge.to);
+  if (portal) {
+    truck.service.dropKind = 'portal';
+    truck.destNode = portal.key;
+    insertTruckRoute(truck, edge, portal.r);
+    return;
+  }
+  // nothing reachable from here (should be rare): put the car back on the
+  // shoulder and void the contract — the scan re-dispatches later
+  restrandCargo(fleet, cargo, edge, lane);
+  despawn(fleet, truck);
+}
+
+// nearest portal with a route from `fromKey` (the no-station delivery target)
+function nearestPortalDrop(state, graph, net, fromKey) {
+  const n0 = graph.nodes.get(fromKey);
+  if (!n0) return null;
+  const out = [];
+  for (const name of state.portals ?? []) {
+    for (const key of net.anchors.get(name) ?? []) {
+      const n = graph.nodes.get(key);
+      if (!n) continue;
+      const r = key === fromKey
+        ? { edges: [], freeFlowTime: 0 }
+        : findRoute(graph, VEHICLE_TYPES.towTruck, fromKey, key);
+      if (r) out.push({ key, d: dist(n0.x, n.x, n0.z, n.z), r });
+    }
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out[0] ?? null;
+}
+
+// re-strand the cargo snapshot on the shoulder of `edge` (give-up fallback:
+// the car re-enters the normal stranded pool and the scan retries)
+function restrandCargo(fleet, cargo, edge, lane) {
+  const def = ROAD_TYPES[edge.type];
+  const maxStop = lane.length - (edge.stopOff ?? 3) - 2;
+  const stopS = Math.max(2, maxStop);
+  const r = samplePath(lane.pts, lane.cum, stopS);
+  const off = laneOffset(def, 0) + 1.6;
+  fleet.cars.push({
+    id: cargo.id, type: cargo.type, veh: cargo.veh, color: cargo.color,
+    route: [edge.id], edgeIdx: 0, edgeId: edge.id, laneIdx: 0,
+    mode: 'stranded',
+    parkEdgeId: edge.id, parkNode: edge.to, parkUntil: 0,
+    brokenT: 0, fuel: 0, towT: fleet.simT + 10,
+    originNode: cargo.originNode, originDistrict: cargo.originDistrict,
+    destNode: cargo.destNode, destDistrict: cargo.destDistrict,
+    exitTrip: cargo.exitTrip, freeFlowTime: cargo.freeFlowTime,
+    s: stopS, v: 0,
+    x: r.x + (-r.tz) * off, z: r.z + (r.tx) * off, hx: r.tx, hz: r.tz,
+    container: null, stuckT: 0, crossNode: null, movFrom: null, movKey: null,
+    conn: null, spawnT: fleet.simT,
+    bubble: { kind: 'broken', until: fleet.simT + 2.4 },
+  });
+  fleet.byId.set(cargo.id, fleet.cars.at(-1));
+}
+
+// The truck arrived at the drop with a hitched car: re-spawn it at a station
+// curb (parked refuel-stop car — the service tick pays the fee and resumes
+// the trip) or despawn it at a portal (leave-town flow, no fare). The truck
+// despawns either way; F4's depot will manage a persistent fleet.
+function dropCargo(state, fleet, graph, net, truck, edge, lane) {
+  const cargo = truck.service.cargo;
+  if (truck.service.dropKind === 'station') {
+    const st = state.stations.find((s) => s.id === truck.service.dropStId);
+    if (st) {
+      const def = ROAD_TYPES[edge.type];
+      const maxStop = lane.length - (edge.stopOff ?? 3) - 2;
+      const stopS = Math.max(2, maxStop);
+      const r = samplePath(lane.pts, lane.cum, stopS);
+      const off = laneOffset(def, 0) + 1.6;
+      fleet.cars.push({
+        id: cargo.id, type: cargo.type, veh: cargo.veh, color: cargo.color,
+        route: [edge.id], edgeIdx: 0, edgeId: edge.id, laneIdx: 0,
+        mode: 'parked',
+        parkEdgeId: edge.id, parkNode: edge.to, parkUntil: fleet.simT + 1,
+        // the refuel stop is pre-inserted: the service tick serves the car on
+        // the next tick (fee → tank full → resume the ORIGINAL trip)
+        fuelStop: st.id, refuelDestNode: cargo.destNode,
+        fuel: 0, towT: null,
+        originNode: cargo.originNode, originDistrict: cargo.originDistrict,
+        destNode: cargo.destNode, destDistrict: cargo.destDistrict,
+        exitTrip: cargo.exitTrip, freeFlowTime: cargo.freeFlowTime,
+        s: stopS, v: 0,
+        x: r.x + (-r.tz) * off, z: r.z + (r.tx) * off, hx: r.tx, hz: r.tz,
+        container: null, stuckT: 0, crossNode: null, movFrom: null, movKey: null,
+        conn: null, spawnT: fleet.simT,
+      });
+      fleet.byId.set(cargo.id, fleet.cars.at(-1));
+    }
+  }
+  // portal drop (or the station vanished mid-drive): the trip ends, no fare
+  despawn(fleet, truck);
+}
+
+// --- the push guy (owner idea 2026-12-28, fuel.md §F3) --------------------------
+//
+// When the municipal tow CANNOT reach a stranded car — the way to the highway
+// is blocked or nonexistent — a little guy walks from the nearest station to
+// the car and PUSHES it along the road shoulder to the station, where the
+// normal drive-in refuel flow takes over (the tween starts right from the
+// curb). Free station service (no fee; the station earns the refuel fee when
+// the car pumps). While he is en route the car's regen is gated off
+// (car.pushEnRoute, traffic.js regen pass). The guy is NOT a car: he lives in
+// state.pushers (plain data), never touches the lane graph, and the renderer
+// draws him as a tiny pedestrian (js/render/pushguy.js).
+
+export const PUSH_SPEED = 1.6;  // guy walk speed (m/s) — readable, unhurried
+export const PUSH_CRAWL = 1.0;  // pushed-car creep speed (m/s)
+
+// Dispatch a pusher for one stranded car the tow could not reach. Returns
+// true when a guy is on his way (and the car is gated off the regen).
+export function dispatchPusher(state, fleet, graph, net, car) {
+  if (!state.stations.length) return false;
+  const st = state.stations
+    .map((s) => ({ s, d: dist(car.x, s.x, car.z, s.z) }))
+    .sort((a, b) => a.d - b.d)[0]?.s;
+  if (!st) return false;
+  const pts = buildPushPath(graph, net, car, st);
+  if (!pts) return false;
+  const cum = pathCum(pts);
+  // the stored path runs CAR → STATION; the guy walks it backwards (s: len→0)
+  state.pushers.push({
+    id: state.nextPusherId++,
+    carId: car.id, stId: st.id, phase: 'walk',
+    s: cum.at(-1),
+    x: pts.at(-1).x, z: pts.at(-1).z, hx: 0, hz: 1,
+    path: { pts, cum, len: cum.at(-1) },
+    carS: 0,
+  });
+  car.pushEnRoute = true;
+  return true;
+}
+
+// The shoulder polyline the guy pushes the car along: from the car's parked
+// position along its current edge toward the end that reaches the station
+// anchor, then along the route's lane-0 polylines — every sample offset onto
+// the shoulder (laneOffset + 1.6, the same side stranded cars park on), so
+// the pushed car never enters the lane. Returns null when no road route
+// reaches the station (then nobody can push — the fail-safe regen applies).
+function buildPushPath(graph, net, car, st) {
+  const anchorKey = (net.anchors.get(st.name) ?? [])[0];
+  if (!anchorKey) return null;
+  const edge = graph.edges.get(car.parkEdgeId);
+  if (!edge || !edge.lanes[0]) return null;
+  const lane = edge.lanes[0];
+  const off = laneOffset(ROAD_TYPES[edge.type], 0) + 1.6;
+  const pts = [];
+  const addLane = (l, from, to) => {
+    const dir = to >= from ? 1 : -1;
+    for (let s = from; dir > 0 ? s <= to : s >= to; s += dir * 2) {
+      const r = samplePath(l.pts, l.cum, s);
+      const p = { x: r.x + (-r.tz) * off, z: r.z + (r.tx) * off };
+      const last = pts.at(-1);
+      if (!last || dist(last.x, p.x, last.z, p.z) > 0.5) pts.push(p);
+    }
+    const r = samplePath(l.pts, l.cum, to);
+    const p = { x: r.x + (-r.tz) * off, z: r.z + (r.tx) * off };
+    const last = pts.at(-1);
+    if (!last || dist(last.x, p.x, last.z, p.z) > 0.5) pts.push(p);
+  };
+  const pr = projectPointPath({ x: car.x, z: car.z }, lane.pts);
+  const s0 = clamp(pr.s, 1, Math.max(1, lane.length - 2));
+  // forward: along the parked edge to its end node, then the route from there
+  let route = edge.to === anchorKey ? { edges: [] } : findRoute(graph, car.veh, edge.to, anchorKey);
+  if (route) {
+    addLane(lane, s0, lane.length);
+    for (const id of route.edges) {
+      const e2 = graph.edges.get(id);
+      if (!e2?.lanes[0]) return null;
+      addLane(e2.lanes[0], 0, e2.lanes[0].length);
+    }
+    return pts.length >= 2 ? pts : null;
+  }
+  // backward: the station is behind — the car keeps its physical shoulder
+  // (the offset stays on the forward tangent) while walking the edge in
+  // reverse, then follows the route from the edge's start node
+  route = edge.from === anchorKey ? { edges: [] } : findRoute(graph, car.veh, edge.from, anchorKey);
+  if (!route) return null;
+  addLane(lane, s0, 0);
+  for (const id of route.edges) {
+    const e2 = graph.edges.get(id);
+    if (!e2?.lanes[0]) return null;
+    addLane(e2.lanes[0], 0, e2.lanes[0].length);
+  }
+  return pts.length >= 2 ? pts : null;
+}
+
+// Advance one pusher: walk (station → car, down the stored path) then push
+// (the car creeps up the path, the guy follows behind the rear bumper).
+function advancePusher(state, fleet, graph, net, p, dt) {
+  const car = fleet.byId.get(p.carId);
+  const st = state.stations.find((s) => s.id === p.stId);
+  if (!car || car.mode !== 'stranded' || !st) {
+    // contract void — the car was served or woken, or the station was
+    // bulldozed mid-push: the car re-enters the normal pool (the scan
+    // re-dispatches, the regen fail-safe applies)
+    if (car) car.pushEnRoute = null;
+    removePusher(state, p);
+    return;
+  }
+  if (p.phase === 'walk') {
+    p.s = Math.max(0, p.s - PUSH_SPEED * dt);
+    const r = samplePath(p.path.pts, p.path.cum, p.s);
+    p.x = r.x; p.z = r.z;
+    p.hx = -r.tx; p.hz = -r.tz; // walking toward the car (down-path)
+    if (p.s <= 0.5) { p.phase = 'push'; p.carS = 0; }
+    return;
+  }
+  // push: the car creeps along the shoulder toward the station
+  p.carS = Math.min(p.path.len, p.carS + PUSH_CRAWL * dt);
+  const r = samplePath(p.path.pts, p.path.cum, p.carS);
+  car.x = r.x; car.z = r.z;
+  car.hx = r.tx; car.hz = r.tz;
+  car.v = PUSH_CRAWL;
+  const back = Math.min(p.carS, car.veh.length / 2 + 0.6);
+  const g = samplePath(p.path.pts, p.path.cum, p.carS - back);
+  p.x = g.x; p.z = g.z; p.hx = r.tx; p.hz = r.tz;
+  if (p.carS >= p.path.len - 0.5) {
+    // at the station curb — the normal drive-in refuel flow takes over (the
+    // tween starts right from the shoulder spot the guy pushed the car to)
+    car.pushEnRoute = null;
+    car.fuelStop = st.id;
+    car.refuelDestNode = car.refuelDestNode ?? car.destNode;
+    const node = graph.nodes.get((net.anchors.get(st.name) ?? [])[0]);
+    const edge = node?.out?.length ? graph.edges.get(node.out[0]) : null;
+    if (edge?.lanes[0]) serviceFuelArrive(state, fleet, car, edge, edge.lanes[0]);
+    else car.parkUntil = fleet.simT + 1; // no driveway edge — serve at the curb
+    removePusher(state, p);
+  }
+}
+
+function removePusher(state, p) {
+  const i = state.pushers.indexOf(p);
+  if (i >= 0) state.pushers.splice(i, 1);
 }

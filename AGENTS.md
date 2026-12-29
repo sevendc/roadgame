@@ -11,7 +11,10 @@ npm run test:browser   # headless Chromium E2E (playwright); spins up its own st
 npx serve .            # dev server — ES modules need http://, opening index.html via file:// fails
 ```
 
-- `npm test` needs no dependencies installed (pure Node). `npm run test:browser` needs `npm install` + playwright Chromium (`npx playwright install chromium`) — browsers are not in devDependencies.
+- `npm test` needs `npm install` first — `three` is a real dependency and
+  `test/buildtool.test.mjs` imports it directly. `npm run test:browser` also
+  needs playwright Chromium (`npx playwright install chromium`) — browsers
+  are not in devDependencies.
 - `test/debug-*.mjs`, `test/diag*.mjs`, `test/shot-*.mjs` are ad-hoc scripts, not part of any suite.
 
 ## Architecture

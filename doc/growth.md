@@ -82,24 +82,29 @@ A candidate cell is annexable when it is:
   widest road half-width (border-touching streets don't block),
 - adjacent (4-neighborhood) to the growing district.
 
-**Road-free preference** *(added 2026-12-26)*: candidates are then tiered —
+**Road-free preference** *(added 2026-12-26)*: candidates are tiered —
 1. cells whose whole annexation footprint (cell + 10 m street band) is clear
-   of player roads, on the busiest anchor's side;
-2. road-free cells on any side;
-3. anchor-side cells whose ring streets would junction player roads;
-4. any remaining cell.
+   of player roads;
+2. cells whose ring streets would junction player roads.
 Districts thus FIRST expand where there are no roads, and only deform around
 the player's network (locked streets junctioning across theirs) when every
 side is walled.
 
-Prefer the cell facing the district's *busiest anchor* (traffic pressure steers
-growth direction, which reads naturally to the player).
+**Compact growth** *(revised 2026-12-28 from play-test feedback)*: within a
+tier each candidate is WEIGHTED by the inverse aspect ratio of the district's
+bounding box after annexing it — square-filling cells weigh most, strip
+extensions least — plus a small bonus (×1.25) for cells facing the district's
+busiest anchor, and the seeded rng picks. Compactness is a preference, not a
+rule: 1×3 rectangles and L-shapes happen, long east/west strips become
+unlikely (the old anchor-marched behaviour widened one-block seeds until every
+growth step read as "the district doubled in size").
 
 ### 3.3 Caps
 
 - Max cells per district: ~12 (keeps A*, rendering and demand sane, forces budding).
 - Max districts per map: ~10–12.
-- Landlocked district (no site within ~260 m spiral): meter just caps; HUD shows it.
+- Landlocked district (no site within the §4 distance rule): meter just caps;
+  HUD shows it.
 
 ## 4. Growth engine (new module `js/core/growth.js`)
 
@@ -134,8 +139,13 @@ growthTick(growth, dem, net, graph, fleet, economy, dt)   // every ~2 s, stagger
 
 ### seedDistrict — the "cannot grow" branch:
 
-1. Spiral site search around the district (40 m steps out to ~260 m): first free
-   60×60 patch passing the §3.2 checks.
+1. Random far-away site *(revised 2026-12-28 from play-test feedback — was a
+   ~260 m spiral around the parent)*: search the WHOLE buildable lattice for a
+   cell ≥ 5 lattice cells (200 m centre distance) from EVERY district's cells
+   — the parent included — passing the §3.2 checks; relax the distance
+   stepwise to the 2-cell buffer floor when a crowded map offers no far site;
+   the seeded rng picks among the candidates (`growth.lastBudDist` records the
+   rule that actually fired).
 2. Type by **demand pressure score**, per type:
    `score = waiting demand targeting the type + inbound trip rates − districts of that type`.
    (Requires §5's type-based demand.)
@@ -248,6 +258,20 @@ This refactor also unblocks the M2 rush-hour work — worth doing first, standal
 - Deferred to G4: the pulsing zone ring — the toast ("… budded — connect it to
   start earning trips"), the growth bar and the waiting portal bubbles carry
   the signal for now.
+
+### Play-test revisions (2026-12-28, owner feedback relayed from friends)
+- [x] **Compact growth** (§3.2): annexation is weighted by the bounding-box
+      aspect ratio after the annex — square-filling cells weigh most, strip
+      extensions least; 1×3 rectangles and L-shapes happen, strips don't.
+      The busiest anchor is now a ×1.25 tie-break instead of the steering
+      rule. `test/growth.test.mjs` §12 (no 1-wide strips beyond 3 cells,
+      aspect ≤ 2 at the cap, organic shapes, seed variety).
+- [x] **Far-away buds** (§4): bud sites come from the whole buildable
+      lattice, ≥ 5 cells (200 m centre distance) from EVERY district, rng
+      picks; the distance relaxes stepwise to the 2-cell buffer floor when a
+      crowded map offers no far site. `growth.budMinDist` / `lastBudDist`
+      test hooks; `test/growth.test.mjs` §13. Browser E2E §9b green with the
+      new placement (bud landed 5 cells from every district).
 
 ### G4 — Feedback & balance pass
 - [x] Growth meter UI *(done early 2026-12-26)*: a subtle progress bar in a

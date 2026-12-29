@@ -89,6 +89,15 @@ function validParts(type, seed) {
 
   const ev = createVehicle('ev', 3).parts;
   check('ev: full-width light bar', ev.some((p) => p.mat === 'light' && p.size[0] > 1));
+
+  const tow = createVehicle('towTruck', 5).parts;
+  const bed = tow.filter((p) => p.kind === 'box' && p.mat === 'accent' && p.pos[2] < 0);
+  const towCab = tow.filter((p) => p.kind === 'box' && p.mat === 'body');
+  check('towTruck: flat bed behind the cab (hitched car sits there)', bed.length === 1
+    && towCab.some((c) => c.pos[2] > bed[0].pos[2]) && bed[0].pos[1] > 0.8);
+  check('towTruck: amber light bar + bed beacons',
+    tow.filter((p) => p.mat === 'light').length >= 3);
+  check('towTruck: ≥6 wheels (3 axles)', tow.filter((p) => p.kind === 'wheel').length >= 6);
 }
 
 // --- 4. seeded variety ----------------------------------------------------------------

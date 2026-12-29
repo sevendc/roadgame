@@ -25,6 +25,7 @@
 import { buildFromLines, ensureAnchors } from './roadgraph.js';
 import { setFlatZones } from './terrain.js';
 import { segSegIntersect, dist } from './math2d.js';
+import { stationOverlapsRect } from './service.js';
 import {
   cellKey, parseCell, cellRect, cellFits, cellBorders, deriveAnchors,
   rectFromCells, makeDistrict, TYPE_COLORS,
@@ -63,7 +64,7 @@ export function createGrowth(districts, rng = Math.random) {
 // One growth tick every GROWTH_TICK sim-seconds: drain arrivals into each
 // district's meter, and grow (or bud) the districts whose meter is full.
 // Returns the districts that changed this tick (annexed or budded).
-export function growthTick(growth, dem, net, graph, fleet, econ, dt, hooks = {}) {
+export function growthTick(growth, dem, net, graph, fleet, econ, dt, hooks = {}, stations = []) {
   growth.t -= dt;
   if (growth.t > 0) return [];
   growth.t += GROWTH_TICK;
@@ -86,10 +87,10 @@ export function growthTick(growth, dem, net, graph, fleet, econ, dt, hooks = {})
     // (G3); only when nothing can bud does the meter pin ("landlocked")
     let cell = null;
     if (d.cells.size < MAX_CELLS) {
-      cell = chooseCell(d, net, graph, econ, growth.rng, growth.districts);
+      cell = chooseCell(d, net, graph, econ, growth.rng, growth.districts, stations);
     }
     if (!cell) {
-      const bud = budDistrict(growth, d, dem, net);
+      const bud = budDistrict(growth, d, dem, net, stations);
       if (bud) { d.growth.meter = 0; budded.push(bud); }
       else d.growth.meter = d.growth.need;
       continue;
@@ -139,10 +140,10 @@ function districtCrawling(fleet, name) {
 // (main.js `onBud`) to rebuild zones/buildings and re-resolve demand.
 // Returns the new district or null (no site / no pressured type / at the
 // per-map district cap).
-function budDistrict(growth, parent, dem, net) {
+function budDistrict(growth, parent, dem, net, stations = []) {
   const reg = growth.districts;
   if (reg.list.length >= growth.maxDistricts) return null;
-  const site = findBudSite(growth, net);
+  const site = findBudSite(growth, net, stations);
   if (!site) return null;
   growth.lastBudDist = site.dist;
   const type = budType(dem, reg, growth.rng);
@@ -168,7 +169,7 @@ function budDistrict(growth, parent, dem, net) {
 // was actually used. A candidate must be buildable land (cellFits) with a
 // road-free interior; road-free ring footprint first, ring streets
 // junctioning player roads as the fallback (same tiers as chooseCell).
-function findBudSite(growth, net) {
+function findBudSite(growth, net, stations = []) {
   for (let minDist = growth.budMinDist; minDist >= 2; minDist--) {
     const clean = [];
     const crossing = [];
@@ -177,6 +178,7 @@ function findBudSite(growth, net) {
       for (let j = -7; j <= 6; j++) {
         if (!cellFits(i, j)) continue;
         if (!farFromDistricts(i, j, minDist, growth.districts)) continue;
+        if (cellBlockedByStation(i, j, stations)) continue;
         if (cellHasRoads(i, j, net)) continue;
         (cellTouchesPlayerRoads(i, j, net) ? crossing : clean)
           .push({ i, j, key: cellKey(i, j), dist: minDist });
@@ -266,7 +268,7 @@ function budName(type, parent, site, reg) {
 // still expands where there are no roads FIRST, and only deforms around the
 // player's network (locked streets junctioning across theirs) when there is
 // no alternative.
-function chooseCell(d, net, graph, econ, rng, districts) {
+function chooseCell(d, net, graph, econ, rng, districts, stations = []) {
   const owned = new Set(d.cells);
   const bb = cellBBox(d);
   // cells owned by OTHER districts — growth keeps a 1-cell buffer around
@@ -293,6 +295,7 @@ function chooseCell(d, net, graph, econ, rng, districts) {
       seen.add(nk);
       if (foreign.has(nk)) continue;
       if (!cellFits(ni, nj)) continue;
+      if (cellBlockedByStation(ni, nj, stations)) continue;
       if (cellHasRoads(ni, nj, net)) continue;
       const cand = { key: nk, i: ni, j: nj, side: sideOf(bb, ni) };
       (cellTouchesPlayerRoads(ni, nj, net) ? crossing : clean).push(cand);
@@ -357,6 +360,19 @@ function cellBBox(d) {
 // carry the anchors; north/south growth has no anchor facing)
 function sideOf(bb, i) {
   return i < bb.i0 ? 'w' : i > bb.i1 ? 'e' : null;
+}
+
+// A cell's annexation footprint (the cell plus the 10 m street band the ring
+// streets occupy — same pad as rectFromCells) must not overlap a gas-station
+// lot: growth would otherwise lay streets/buildings over a placed station.
+function cellBlockedByStation(i, j, stations) {
+  if (!stations || !stations.length) return false;
+  const r = cellRect(i, j);
+  const footprint = {
+    minX: r.minX - 10, minZ: r.minZ - 10,
+    maxX: r.maxX + 10, maxZ: r.maxZ + 10,
+  };
+  return stations.some((st) => stationOverlapsRect(st, footprint));
 }
 
 // soft preference: does the cell's whole annexation footprint — the cell

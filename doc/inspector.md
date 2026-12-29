@@ -168,6 +168,16 @@ or starting a build.
 - [ ] Fuel bar; Low fuel → rerouting / Refueling at … / Stranded / Tow states
 - [ ] Truck panel shows "Towing <plate> → <station|portal>"
 
+### I5 — Building inspector (planned — owner idea 2026-12-28, plan.md M6)
+- [ ] Raycast pick on district buildings — cars first (existing nearest-in-
+      24px rule), buildings only when no car is in grab radius
+- [ ] Panel (reuses the car panel shell): name, type, **residents**, jobs,
+      floors, built-year — flavor stats derived from the building's
+      placement seed (deterministic, survives G2 rebuilds), not live sim
+      state
+- [ ] Selection feedback: hover tint + selected outline/ring scaled to the
+      building footprint (the car ring is the wrong shape)
+
 ## 9. Risks / open questions
 
 1. **Pick radius vs click-to-deselect**: with dense traffic the nearest-in-24px

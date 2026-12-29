@@ -13,7 +13,7 @@ import { captureGame, applyGame } from '../js/core/savegame.js';
 import {
   createService, canPlaceStation, placeStation, removeStation, stationHolders, stationLoad,
   nearestStation, serviceTick, serviceFuelArrive, serviceTowArrive, slotPose, serviceRate,
-  STATION_COST, SLOTS, CHARGE_S, REFUEL_S,
+  stationOverlapsRect, STATION_COST, SLOTS, CHARGE_S, REFUEL_S,
 } from '../js/core/service.js';
 import { findRoute } from '../js/core/pathfinding.js';
 import { VEHICLE_TYPES } from '../js/data/vehicles.js';
@@ -97,6 +97,21 @@ const clearDriving = () => {
     return !v.ok && /Blocked/.test(v.reason);
   })());
   check('water is rejected', !canPlaceStation(net, -500, 0, []).ok);
+}
+
+// --- 2b. station lot overlap test (used by the growth engine) ------------------
+{
+  const st = { x: 100, z: 40, anchorPt: { x: 100, z: 20 } };
+  check('station overlaps its own lot rect',
+    stationOverlapsRect(st, { minX: 90, maxX: 110, minZ: 32, maxZ: 48 }));
+  check('station does not overlap a distant rect',
+    !stationOverlapsRect(st, { minX: 140, maxX: 180, minZ: 20, maxZ: 60 }));
+  // rotated lot: anchor due east → local x runs north/south, still overlapping
+  const st2 = { x: 100, z: 40, anchorPt: { x: 120, z: 40 } };
+  check('rotated station lot still overlaps its footprint',
+    stationOverlapsRect(st2, { minX: 96, maxX: 104, minZ: 28, maxZ: 52 }));
+  check('rotated station lot stays clear of a rect beyond its short side',
+    !stationOverlapsRect(st2, { minX: 120, maxX: 160, minZ: 20, maxZ: 60 }));
 }
 
 // --- 3. placement registers a routable driveway anchor ---------------------------

@@ -26,7 +26,7 @@ import { CELL, dist, arcPoints, projectPointPath, segSegIntersect } from '../cor
 import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, nearMissExtend, commitPath } from '../core/roadgraph.js';
 import { isWater, height, groundHeight } from '../core/terrain.js';
 import { charge, refund } from '../core/economy.js';
-import { canPlaceStation } from '../core/service.js';
+import { canPlaceStation, STATION_COST } from '../core/service.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 import { ribbonGeometry, ROUGH_AMP } from '../render/citymesh.js';
 
@@ -210,6 +210,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
 
   function clearPreview() {
     if (preview) { scene.remove(preview); preview.geometry.dispose(); preview = null; }
+    hud.setCost?.(null);
   }
 
   function showPreview(pts, type, affordable) {
@@ -218,6 +219,28 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     previewMat.color.setHex(affordable ? 0x7fd0ff : 0xff5a4f);
     preview = new THREE.Mesh(geo, previewMat);
     scene.add(preview);
+  }
+
+  // live cost feedback for the pending road: the segment's own cost, the
+  // running chain total (already-committed chain segments + this one), or the
+  // validation reason when the preview is blocked
+  function updatePathCost(ev) {
+    const v = ev?.v;
+    if (!v) { hud.setCost?.(null); return; }
+    if (!v.ok) { hud.setCost?.(v.reason ?? 'Cannot build here', true); return; }
+    const affordable = v.cost <= econ.budget;
+    const chainCost = chain ? chain.stack.reduce((sum, s) => sum + s.cost, 0) : 0;
+    let text = `$${v.cost.toLocaleString()}`;
+    if (chainCost > 0) text += ` · total $${(chainCost + v.cost).toLocaleString()}`;
+    if (!affordable) text += ' · over budget';
+    hud.setCost?.(text, !affordable);
+  }
+
+  function updateStationCost(v) {
+    const affordable = v.ok && STATION_COST <= econ.budget;
+    const cost = `$${STATION_COST.toLocaleString()}`;
+    if (!v.ok) { hud.setCost?.(`${cost} · ${v.reason}`, true); return; }
+    hud.setCost?.(affordable ? cost : `${cost} · over budget`, !affordable);
   }
 
   function setAnchorMarker(p) {
@@ -229,6 +252,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
 
   function setChain(anchor) {
     chain = { anchor, tool: hud.tool, stack: chain ? chain.stack : [] };
+    hud.setCost?.(null);
     setAnchorMarker(anchor);
     // wheel now bends the pending segment instead of zooming
     setZoomSuspended(true);
@@ -255,9 +279,9 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     if (touchDrag) setTouchCameraLock(false);
     if (dragging) {
       dragging = false;
-      clearPreview();
       lastValid = null;
     }
+    clearPreview();
     if (chain) endChain();
     else setZoomSuspended(false, true);
   }
@@ -293,6 +317,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     const v = validateAll(getState().net, pts, hud.tool, getState().buildings(), getState().districtRects());
     const affordable = v.ok && v.cost <= econ.budget;
     showPreview(pts, hud.tool, affordable);
+    updatePathCost({ v });
     return { pts, type: hud.tool, bend: bendVal, v };
   }
 
@@ -347,6 +372,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       // Lots snap to the 10 m lattice — no free placement.
       endChain();
       stationPreview.visible = false;
+      hud.setCost?.(null);
       const p = groundPoint(e);
       if (p && onStationClick) onStationClick(gridSnap(p));
       return;
@@ -400,6 +426,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       stationPreview.material.color.setHex(v.ok ? 0x8ee6a1 : 0xff5a4f);
       stationPreview.position.set(gp.x, groundHeight(gp.x, gp.z) + 0.25, gp.z);
       stationPreview.visible = true;
+      updateStationCost(v);
       return;
     }
     stationPreview.visible = false;

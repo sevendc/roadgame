@@ -312,6 +312,26 @@ serviceTick(state, fleet, graph, net, econ, dt, hooks)   // every ~1 s:
       round-trips the stat fields.
 
 ### F3 — Towing
+
+**Owner idea (2026-12-28): the push guy.** When a car runs out of gas and there is
+no service coming for it (no depot tow en route), a little guy walks to the
+stranded car and **pushes it to the nearest gas station**. Design sketch:
+
+- Trigger: a car sits stranded (mode `'stranded'`, broken bubble up) and no tow
+  is dispatched/reachable — i.e. the no-depot case that today falls back to the
+  highway tow or the limp regen.
+- The guy: a tiny pedestrian mesh that spawns at the nearest station, walks
+  along the road to the car (plain lerp walk, no lane graph — he's a
+  pedestrian), then pushes: the car creeps along its shoulder toward the
+  station at crawl speed until it reaches the driveway, where the normal
+  drive-in refuel flow takes over. Guy despawns at the pump.
+- This could *replace* the "highway fallback tow" for the no-depot case —
+  funnier, cheaper to animate (no hitched-cargo rig), and it gives stations a
+  visible employee. The tow truck then stays purely a depot feature (F4).
+- Open questions: does the player pay a small push fee or is it free station
+  service? push speed (slow enough to be readable, fast enough not to clog)?
+  what if the nearest station is bulldozed mid-push (fall back to limp regen)?
+
 - [ ] `towTruck` vehicle type + `cars.js` factory + hitched-car rendering
 - [ ] Arrival hook split (`onServiceArrive` / `onFuelArrive` / `onArrive`)
 - [ ] Hitch/despawn-cargo/drop flow; station drop (refuel → resume) and

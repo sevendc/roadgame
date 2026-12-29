@@ -10,6 +10,7 @@ import { createEconomy } from '../js/core/economy.js';
 import { createFleet } from '../js/core/traffic.js';
 import { createGrowth, growthTick, MAX_CELLS } from '../js/core/growth.js';
 import { createDemand, refreshDemand } from '../js/core/demand.js';
+import { stationOverlapsRect } from '../js/core/service.js';
 import { mulberry32 } from '../js/core/math2d.js';
 
 let failures = 0;
@@ -54,8 +55,8 @@ function boot(rngSeed) {
 
 // dt > GROWTH_TICK so every tick() call fires exactly one growth tick;
 // after a growth the graph is rebuilt (main.js's onGrow/onBud do the same)
-const tick = (s) => {
-  const grown = growthTick(s.growth, s.dem, s.net, s.graph, s.fleet, s.econ, 2.1, {});
+const tick = (s, stations = []) => {
+  const grown = growthTick(s.growth, s.dem, s.net, s.graph, s.fleet, s.econ, 2.1, {}, stations);
   if (grown.length) s.graph = buildGraph(s.net);
   return grown;
 };
@@ -152,6 +153,44 @@ function farFrom(s, key, minDist) {
     .find(([i, j]) => i !== 0 || j !== 0);
   check('annexed cell is 4-adjacent to the seed', Math.abs(ci) + Math.abs(cj) === 1);
   check('annexed cell avoided the walls', ci !== 1 && ci !== -1);
+}
+
+// --- 4b. growth never annexes a cell occupied by a Fuel & Charge station ------
+{
+  const s = boot(21);
+  // station centred in A's east neighbour cell (1,0): x [60,100], z [0,40]
+  const station = { x: 80, z: 20, anchorPt: { x: 80, z: 34 } };
+  // steer growth east (busiest anchor) — without the station this is the pick
+  const keys = s.net.anchors.get('A');
+  const east = keys.map((k) => s.graph.nodes.get(k)).sort((a, b) => b.x - a.x)[0];
+  s.econ.nodeArrivals.set(east.key, 100);
+  s.econ.arrivals.set('A', 23);
+  const grown = tick(s, [station]);
+  const A = s.reg.byName.get('A');
+  check('district still grows when a station blocks the preferred side',
+    grown.length === 1 && A.cells.size === 2);
+  check('growth avoids the cell containing a gas station', !A.cells.has('1,0'));
+
+  // all four neighbours have stations → no annexation; pressure buds away
+  // from every station lot
+  const s2 = boot(22);
+  const stations = [[-1, 0], [1, 0], [0, -1], [0, 1]].map(([i, j]) => ({
+    x: 20 + 40 * i + 20, z: 40 * j + 20,
+    anchorPt: { x: 20 + 40 * i + 20, z: 40 * j + 34 },
+  }));
+  s2.econ.arrivals.set('A', 23);
+  const grown2 = tick(s2, stations);
+  const A2 = s2.reg.byName.get('A');
+  const bud = grown2.find((d) => d !== A2);
+  check('station-surrounded district does not annex over a station', A2.cells.size === 1);
+  check('its pressure buds a new district instead', !!bud && bud.cells.size === 1);
+  if (bud) {
+    const [bi, bj] = [...bud.cells][0].split(',').map(Number);
+    const cr = cellRect(bi, bj);
+    const footprint = { minX: cr.minX - 10, minZ: cr.minZ - 10, maxX: cr.maxX + 10, maxZ: cr.maxZ + 10 };
+    const blocked = stations.some((st) => stationOverlapsRect(st, footprint));
+    check('bud site stays clear of every station lot', !blocked);
+  }
 }
 
 // --- 5. caps: a capped district BUDS a new one (G3); unpressured pins ---------

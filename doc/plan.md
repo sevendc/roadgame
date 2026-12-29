@@ -3,7 +3,7 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2 done** · Last updated: 2026-12-27
+Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2 done** · Last updated: 2026-12-28
 
 > Next up: **Growing Districts** — G1 (block lattice, runtime
 > district registry, type-based demand), G2 (growth engine + one-block
@@ -12,7 +12,9 @@ Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2 done** · Last updated: 2
 > Design + milestones in [growth.md](growth.md).
 > Cross-game research on road systems: [research-road-systems.md](research-road-systems.md).
 > Next feature plan (after G3): **Fuel & Towing** — gas stations, EV charging,
-> per-car fuel, tow trucks: [fuel.md](fuel.md).
+> per-car fuel, tow trucks: [fuel.md](fuel.md). Owner idea (2026-12-28): if a
+> car runs dry and no service comes, a little guy walks over and **pushes the
+> car to the nearest gas station** (fuel.md §F3).
 > Companion UI plan: **Car Inspector** — select a car, route overlay, plate,
 > follow cam: [inspector.md](inspector.md).
 > Feature plan: **Raised Roads & Bridges** — stepped deck levels, flyover
@@ -20,6 +22,57 @@ Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F2 done** · Last updated: 2
 > Feature plan: **Settings & Audio** — ⚙ properties dialog, graphics presets,
 > sound/music volumes, background music via the art pipeline:
 > [settings.md](settings.md).
+> Feature plan: **Graphics Quality Overhaul** — noise-based textures, bump
+> maps, tone mapping, specular highlights, volumetric fog + clouds; every
+> effect individually toggleable (plan.md M5, lands with settings.md S1).
+> Feature plan: **Building Inspector** — select buildings in districts,
+> flavor stats panel (residents etc.): inspector.md I5.
+
+## Known issues (reported 2026-12-28 — recorded, no fixes yet)
+
+From the latest play session. Not fixed yet; items are grouped bugs-first,
+feature/polish requests last. Triage against the relevant systems:
+
+**Growth engine (growth.js / districts.js):**
+1. Districts grow over gas stations — annexation's no-roads rule checks
+   road interiors but not station lots; a grown street/lot can overrun a
+   placed station.
+2. Districts can grow into empty lots with no buildings — annexed cells
+   that contain only asphalt (empty/bulldozed lots) pass the checks and
+   end up as street + zero buildings.
+
+**Fuel/F2 (stations.js / houses.js / terrain):**
+3. Gas pump asphalt doesn't clip correctly to roads — the driveway
+   ribbon/apron seams against the road surface are visibly wrong
+   (over/under-hang at the junction).
+4. Gas stations can sometimes clip through terrain — lot placement vs.
+   the displaced ground height (related to the refreshDistricts
+   ground-rebuild ordering note in G2).
+
+**Traffic (traffic.js / fleet):**
+5. Cars still disappear sometimes — not fully root-caused; the earlier
+   despawn fixes didn't cover all cases.
+6. Cars do a little "dance" in intersections — visible position jitter
+   during junction maneuvers (conflict resolution / lane transition).
+
+**UI (ui/):**
+7. No cost feedback — you can't see how much things cost (build tool
+   pricing not surfaced while drawing / before committing).
+8. District name plate + growth progress bar should sit mid-air at the
+   center of the district (floating billboard); currently it hugs the
+   side at ground level.
+9. Curve road drawing is not really working — should be its own tool
+   mode: straight roads and curve as separate, explicit modes (like
+   straight vs. dirt), not a drag modifier.
+
+**Feature requests:**
+10. One-way roads (1–2 lanes etc.) — directional lane restriction on the
+    road graph; would be really useful.
+11. The big interstate should run as far as the map goes — e.g. disappear
+    into a mountain tunnel at the edge, instead of stopping short.
+12. Water looks weird and is low detail — needs a better surface/shading.
+13. Distant mountains are ugly cones — replace with proper mountain-like
+    silhouettes.
 
 ## Implementation status
 
@@ -1026,6 +1079,30 @@ traffic state → citymesh/vehicles (interpolated every frame)
 - [ ] Car-follow camera, inspector panels, income graph
 - [ ] Performance pass (600+ cars), time-of-day lighting
 - [ ] Art pass (optional): first texture/icon batch via [art-pipeline.md](art-pipeline.md)
+
+### M5 — Graphics quality overhaul (planned — owner idea 2026-12-28)
+Raise the visual floor across the board. **Every effect individually
+toggleable** in the ⚙ dialog (settings.md S1 knobs + presets — off means
+zero rendering cost, toggles live-apply). The engine already owns texture
+generation and the composer, so most of this is renderer/material work:
+
+- [ ] **Noise-based textures** — procedural (value/simplex) noise albedo for
+      terrain, asphalt, roofs, facades; no external asset dependency
+- [ ] **Bump maps** — normal/height maps on the textured surfaces above
+- [ ] **Tone mapping** — ACES-style tone mapping + exposure control
+- [ ] **Specular highlights** — roughness/metalness on roads, water, roofs
+      (sun glint on asphalt, station glass, car paint)
+- [ ] **Volumetric fog** — distance + height fog in the composer
+- [ ] **Volumetric clouds** — drifting cloud layer; may double as the fix
+      for the known-issue ugly mountain cones (shadow the skyline)
+
+### M6 — Building inspector (planned — owner idea 2026-12-28)
+Select the buildings inside districts: raycast pick, reuses the car
+inspector panel + selection ring ([inspector.md](inspector.md) I5). The
+panel shows flavor stats — e.g. how many people live there — derived
+deterministically from the building's placement seed (G2's
+seeded-placement rule means rebuilds keep the same numbers), not live sim
+state.
 
 ---
 

@@ -36,6 +36,22 @@ export function createHUD(onToolChange, onSpeedChange) {
   buildbar.append(undoBtn, doneBtn);
   root.appendChild(buildbar);
 
+  // live build-cost chip: shown while a road/station preview is active
+  // (buildtools calls setCost with the evaluated cost or the validation reason)
+  const costEl = document.createElement('div');
+  costEl.id = 'cost';
+  root.appendChild(costEl);
+  function setCost(text, over = false) {
+    if (!text) {
+      costEl.textContent = '';
+      costEl.classList.remove('show', 'over');
+      return;
+    }
+    costEl.textContent = text;
+    costEl.classList.toggle('over', !!over);
+    costEl.classList.add('show');
+  }
+
   const hintEl = document.getElementById('hint');
   const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
   hintEl.textContent = coarsePointer ? TOUCH_HINT : DESKTOP_HINT;
@@ -49,6 +65,7 @@ export function createHUD(onToolChange, onSpeedChange) {
 
   function setTool(t) {
     tool = t;
+    setCost(null);
     for (const btn of toolbar.querySelectorAll('button[data-tool]')) {
       btn.classList.toggle('active', btn.dataset.tool === t);
     }
@@ -106,5 +123,5 @@ export function createHUD(onToolChange, onSpeedChange) {
     setSpeed(Number(btn.dataset.speed));
   });
 
-  return { update, toast, setTool, setBuildActions, setResetAction, setSpeed, get tool() { return tool; }, get speed() { return speed; } };
+  return { update, toast, setTool, setCost, setBuildActions, setResetAction, setSpeed, get tool() { return tool; }, get speed() { return speed; } };
 }

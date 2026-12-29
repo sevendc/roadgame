@@ -238,7 +238,7 @@ const buildings = createBuildings(scene, districts, net);
 const trees = createTrees(scene, net, districts);
 // Fuel & Charge stations (player-placed, fuel.md F2)
 const stationRenderer = createStationRenderer(scene);
-stationRenderer.sync(service.stations);
+stationRenderer.sync(service.stations, net);
 // static parked cars: seeded by the session so a restored save renders the
 // same parked fleet (cosmetic, but restores should match)
 vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
@@ -284,7 +284,7 @@ const state = {
       const st = placeStation(service, net, p.x, p.z, v.anchorPt);
       st.bornT = fleet.simT; // service-rate window starts at placement
       rebuildNetwork();
-      stationRenderer.sync(service.stations);
+      stationRenderer.sync(service.stations, net);
       hud.toast(`${st.name} built — drivers can refuel here ($${STATION_COST})`, false);
     },
     // a bulldoze click on a station lot removes it (fuel.md F5, 30% refund);
@@ -296,7 +296,7 @@ const state = {
       const back = Math.round(STATION_COST * 0.3);
       refund(econ, back);
       rebuildNetwork();
-      stationRenderer.sync(service.stations);
+      stationRenderer.sync(service.stations, net);
       hud.toast(`${st.name} demolished — $${back} refunded`, false);
       return true;
     },
@@ -406,7 +406,7 @@ function stepSim(dt) {
     onGrow,
     onBud,
     onTick: () => { cityFx.updateBars(districts); },
-  });
+  }, service.stations);
   demandTick(dem, net, graph, fleet, dt);
   // roadside service (fuel.md F2): low-fuel reroute + refuel completions —
   // runs before trafficStep so a re-routed car drives its new leg this step
@@ -436,6 +436,7 @@ function onGrow(grown) {
   graph = buildGraph(net);
   repairFleet(fleet, graph, net);
   cityFx.refreshDistricts(districts); // terrain flats + ground regen + zone patches
+  stationRenderer.refresh(service.stations, net); // re-seat stations on the new ground
   disposeRoads(scene, roads);
   roads = rebuildRoads(scene, net);
   buildings.rebuild(districts, net);
@@ -452,6 +453,7 @@ function onBud(budded) {
   graph = buildGraph(net);
   repairFleet(fleet, graph, net);
   cityFx.refreshDistricts(districts); // terrain flats + ground regen + zone patches
+  stationRenderer.refresh(service.stations, net); // re-seat stations on the new ground
   disposeRoads(scene, roads);
   roads = rebuildRoads(scene, net);
   buildings.rebuild(districts, net);

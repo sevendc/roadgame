@@ -98,8 +98,10 @@ export function createCityScene(scene, districts) {
       scene.add(zone);
 
       const label = makeDistrictLabel(d.name);
-      const labelZ = d.rect.minZ - 8;
-      label.sprite.position.set(zoneCx, 5.25, labelZ);
+      // floating billboard over the district centre, clear of the tallest
+      // buildings (mid-air, not hugging the edge at ground level)
+      const labelY = groundHeight(zoneCx, zoneCz) + 26;
+      label.sprite.position.set(zoneCx, labelY, zoneCz);
       scene.add(label.sprite);
       drawLabelBar(label.ctx, growthPct(d));
       label.tex.needsUpdate = true;
@@ -156,11 +158,10 @@ export function createCityScene(scene, districts) {
 
 // District label + growth-meter bar, ONE canvas sprite: the name plate (as
 // before) and a subtle progress pill in a strip ABOVE it — drawn into the
-// same canvas so the opaque plate can't cover the bar, and placed above
-// because anything below the plate sinks under the terrain (the plate's own
-// lower edge is already at ground level). The bar region is redrawn on
-// growth ticks via updateBars(); meter/need drives the fill, and a
-// full-but-stalled bar (capped/landlocked district) simply stays full.
+// same canvas so the opaque plate can't cover the bar. The sprite floats
+// mid-air over the district centre (buildZones positions it). The bar region
+// is redrawn on growth ticks via updateBars(); meter/need drives the fill,
+// and a full-but-stalled bar (capped/landlocked district) simply stays full.
 const LABEL_W = 256, LABEL_H = 88, PLATE_H = 64, PLATE_Y = 24;
 const BAR_X = 16, BAR_Y = 4, BAR_W = LABEL_W - 32, BAR_H = 16;
 

@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 
-const LIFT = 0.45; // above the ribbon plane and the +0.08 paint layer
+export const ROUTE_LIFT = 0.45; // above the ribbon plane and the +0.08 paint layer
 const WIDTH = 1.1; // ribbon width (m)
 
 export function createRouteOverlay(scene) {
@@ -30,10 +30,10 @@ export function createRouteOverlay(scene) {
       tx /= d; tz /= d;
       const ox = -tz * (WIDTH / 2), oz = tx * (WIDTH / 2);
       pos[(i * 2) * 3] = p.x + ox;
-      pos[(i * 2) * 3 + 1] = p.y + LIFT;
+      pos[(i * 2) * 3 + 1] = p.y + ROUTE_LIFT;
       pos[(i * 2) * 3 + 2] = p.z + oz;
       pos[(i * 2 + 1) * 3] = p.x - ox;
-      pos[(i * 2 + 1) * 3 + 1] = p.y + LIFT;
+      pos[(i * 2 + 1) * 3 + 1] = p.y + ROUTE_LIFT;
       pos[(i * 2 + 1) * 3 + 2] = p.z - oz;
     }
     const idx = [];

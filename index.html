@@ -37,21 +37,21 @@
       </span>
     </div>
 
-    <div id="toolbar">
-      <button data-tool="select" class="active" title="Inspect, pan with left-drag disabled">✋ Select</button>
-      <button data-tool="dirt" title="$2/m — cheap & slow">Dirt road</button>
-      <button data-tool="street" title="$8/m — standard street">City street</button>
-      <button data-tool="avenue" title="$20/m — 2+2 lanes">Avenue</button>
-      <button data-tool="highway" title="$50/m — 2+2 fast lanes">Highway</button>
-      <button data-tool="curve" title="City street as a circular arc — scroll bends the chord before committing">⌒ Curve road</button>
-      <button data-tool="oneway" title="$5/m — one lane; traffic flows the way you draw it (start → end)">→ One-way</button>
-      <button data-tool="replace" title="Replace an existing road's type (works on district roads too) — you pay the price difference; drag along it to set a one-way direction">⟳ Replace</button>
-      <button data-tool="fuelStation" title="$1500 — Fuel &amp; Charge: gas + EV refuel income">⛽ Station</button>
-      <button data-tool="depot" id="depotbtn" title="$2000 — Service Depot: your tows earn $25 each (unlocks with the first Station)">🔧 Depot</button>
-      <button data-tool="bulldoze" title="Demolish (30% refund)">⛔ Bulldoze</button>
+    <div id="tool-area">
+      <div id="tool-tray" class="hud-panel" hidden></div>
+      <div id="feedback">
+        <div id="cost"></div>
+        <div id="hint">Select a car, station or district · Left-drag: orbit · Right-drag: rotate · Wheel: zoom</div>
+      </div>
+      <div id="dock-row">
+        <div id="toolbar">
+          <button data-cat="select" data-tool="select" class="active" title="Inspect cars, stations and districts">✋ Select</button>
+          <button data-cat="road" title="Build a road, or replace an existing road type">🛣 Roads</button>
+          <button data-cat="lot" title="Place a Fuel &amp; Charge station or Service Depot">⛽ Lots</button>
+          <button data-cat="bulldoze" data-tool="bulldoze" title="Demolish player roads and lots (30% refund)">⛔ Bulldoze</button>
+        </div>
+      </div>
     </div>
-
-    <div id="hint">1) Pick a road type  2) Left-drag to build, or click-click-click to chain a road · Wheel: bend into a curve · Shift+drag: pan · Right-drag: rotate · Right-click: cancel · Backspace: undo</div>
 
     <div id="toast"></div>
 

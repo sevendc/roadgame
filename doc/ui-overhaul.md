@@ -8,7 +8,7 @@
 > readable map overlays — but adapts them to Road Planner's small DOM HUD and
 > mobile-first layout.
 
-Status: **planned** · Created 2026-12-30 · Related plans:
+Status: **U0–U3 implemented (2026-12-30)** · U4+ planned · Created 2026-12-30 · Related plans:
 [plan.md](plan.md) M7, [tutorial.md](tutorial.md), [settings.md](settings.md),
 [inspector.md](inspector.md), [growth.md](growth.md).
 

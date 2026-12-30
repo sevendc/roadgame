@@ -1,14 +1,24 @@
-// HUD: top status bar, build toolbar, Undo/Done buildbar, toasts.
+// HUD: top status bar, grouped tool dock, shared road/lot tray, feedback strip,
+// Undo/Done buildbar, toasts. UI architecture: doc/ui-overhaul.md.
 
-// hint line differs between mouse/trackpad and touch screens
-const DESKTOP_HINT = '1) Pick a road type  2) Left-drag to build, or click-click-click to chain a road · Curve tool: scroll bends the arc · Shift+drag: pan · Right-drag: rotate · Right-click: cancel · Backspace: undo';
-const TOUCH_HINT = '1) Pick a road type  2) Drag: build road · Tap-tap-tap: chain · Pinch: zoom + pan · Select tool: orbit';
-const DESKTOP_REPLACE_HINT = 'Replace: click a road to change its type (district roads included) · Drag along it to set a one-way direction · Esc: exit';
-const TOUCH_REPLACE_HINT = 'Replace: tap a road to change its type · Drag along it to set a one-way direction · Done: exit';
+import {
+  ROAD_TYPES_UI, LOT_TYPES_UI,
+  createToolState, legacyTool, applyLegacyTool, selectCategory,
+  selectRoadType, selectLotType, setDrawMode, toggleReplace, replaceTypeOf,
+} from './toolModel.js';
+
+// short contextual hint line per active tool (replaces the old wall of text)
+const HINTS = {
+  select: 'Select a car, station or district · Left-drag: orbit · Right-drag: rotate · Wheel: zoom',
+  bulldoze: 'Click a player road or lot to demolish (30% refund) · District roads are locked',
+  build: 'Drag to build · Click to chain · Right-click: cancel · Esc: exit',
+  curve: 'Drag to build a curve · Scroll: bend the arc · Right-click: cancel · Esc: exit',
+  replace: 'Click a road to replace its type (district roads included) · Drag along it to set one-way direction · Esc: exit',
+  lot: 'Click a valid spot beside a road to place the lot · Right-click: cancel · Esc: exit',
+};
 
 export function createHUD(onToolChange, onSpeedChange) {
   const root = document.getElementById('hud');
-
   const stats = {
     budget: document.getElementById('st-budget'),
     trips: document.getElementById('st-trips'),
@@ -18,10 +28,15 @@ export function createHUD(onToolChange, onSpeedChange) {
     income: document.getElementById('st-income'),
   };
   const toolbar = document.getElementById('toolbar');
+  const trayEl = document.getElementById('tool-tray');
+  const feedbackEl = document.getElementById('feedback');
+  const hintEl = document.getElementById('hint');
   const toastEl = document.getElementById('toast');
 
-  // Undo/Done: the touch (and trackpad) equivalent of Backspace/Esc — visible
-  // whenever a road tool is active. Wired later via setBuildActions.
+  // --- tool state (pure model in js/ui/toolModel.js) --------------------------
+  const toolState = createToolState();
+
+  // Undo/Done: always available while a build tool is active.
   let undoFn = null;
   let cancelFn = null;
   const buildbar = document.createElement('div');
@@ -36,14 +51,12 @@ export function createHUD(onToolChange, onSpeedChange) {
   doneBtn.classList.add('primary');
   doneBtn.addEventListener('click', () => cancelFn?.());
   buildbar.append(undoBtn, doneBtn);
-  root.appendChild(buildbar);
+  (document.getElementById('dock-row') ?? root).appendChild(buildbar);
 
-  // live build-cost chip: shown while a road/station preview is active
-  // (buildtools calls setCost with the evaluated cost or the validation reason)
-  const costEl = document.createElement('div');
-  costEl.id = 'cost';
-  root.appendChild(costEl);
+  // live build-cost chip + validation reason
+  const costEl = document.getElementById('cost');
   function setCost(text, over = false) {
+    if (!costEl) return;
     if (!text) {
       costEl.textContent = '';
       costEl.classList.remove('show', 'over');
@@ -54,65 +67,162 @@ export function createHUD(onToolChange, onSpeedChange) {
     costEl.classList.add('show');
   }
 
-  // Replace-tool target picker: visible while the Replace tool is active. The
-  // actual road-type keys live here; buildtools reads hud.replaceType.
-  let replaceType = 'oneway';
-  const replacebar = document.createElement('div');
-  replacebar.id = 'replacebar';
-  const rbTitle = document.createElement('div');
-  rbTitle.className = 'rb-title';
-  rbTitle.textContent = 'Replace with';
-  replacebar.appendChild(rbTitle);
-  for (const [key, label] of [['dirt', 'Dirt'], ['street', 'Street'], ['avenue', 'Avenue'], ['highway', 'Highway'], ['oneway', '→ One-way']]) {
+  // --- shared road / lot tray -------------------------------------------------
+  const tray = document.createElement('div');
+  tray.className = 'tray-inner';
+
+  const roadGroup = document.createElement('div');
+  roadGroup.className = 'tray-group';
+  roadGroup.id = 'road-tray';
+  roadGroup.innerHTML = `
+    <div class="tray-head">
+      <span class="tray-title" id="tray-title">Build road</span>
+      <div class="segmented" id="road-modes" role="group" aria-label="Road drawing mode">
+        <button data-mode="straight" title="Straight road segments">Straight</button>
+        <button data-mode="curve" title="City street as a circular arc — scroll bends the chord">⌒ Curve</button>
+      </div>
+    </div>
+    <div class="card-row" id="road-cards"></div>
+    <div class="tray-foot">
+      <button id="replace-toggle" data-action="replace" title="Replace an existing road's type — works on locked district roads too; drag along a road to set a one-way direction">⟳ Replace existing</button>
+      <span class="tray-note" id="tray-note">Drag along a road to set one-way direction</span>
+    </div>`;
+  const roadCards = roadGroup.querySelector('#road-cards');
+  for (const rt of ROAD_TYPES_UI) {
     const btn = document.createElement('button');
-    btn.dataset.replace = key;
-    btn.textContent = label;
-    replacebar.appendChild(btn);
+    btn.className = 'tool-card';
+    btn.dataset.tool = rt.key;
+    btn.dataset.road = rt.key;
+    btn.title = `${rt.label} — $${rt.rate}/m — ${rt.tag}`;
+    btn.innerHTML = `<span class="tc-swatch" style="background:${rt.swatch}"></span>`
+      + `<span class="tc-name">${rt.label}</span>`
+      + `<span class="tc-rate">$${rt.rate}/m</span>`
+      + `<span class="tc-tag">${rt.tag}</span>`;
+    roadCards.appendChild(btn);
   }
-  root.appendChild(replacebar);
-  function setReplaceType(t) {
-    replaceType = t;
-    for (const btn of replacebar.querySelectorAll('button[data-replace]')) {
-      btn.classList.toggle('active', btn.dataset.replace === t);
-    }
+
+  const lotGroup = document.createElement('div');
+  lotGroup.className = 'tray-group';
+  lotGroup.id = 'lot-tray';
+  lotGroup.innerHTML = `
+    <div class="tray-head">
+      <span class="tray-title" id="lot-title">Place a lot</span>
+      <span class="tray-note">Snaps to the 10 m grid beside a road</span>
+    </div>
+    <div class="card-row" id="lot-cards"></div>`;
+  const lotCards = lotGroup.querySelector('#lot-cards');
+  for (const lt of LOT_TYPES_UI) {
+    const btn = document.createElement('button');
+    btn.className = 'tool-card';
+    btn.dataset.tool = lt.key;
+    btn.dataset.lot = lt.key;
+    if (lt.key === 'depot') btn.id = 'depotbtn';
+    btn.title = `${lt.label} — $${lt.rate.toLocaleString()} — ${lt.tag}`;
+    btn.innerHTML = `<span class="tc-name">${lt.key === 'fuelStation' ? '⛽ ' : '🔧 '}${lt.label}</span>`
+      + `<span class="tc-rate">$${lt.rate.toLocaleString()}</span>`
+      + `<span class="tc-tag">${lt.tag}</span>`;
+    lotCards.appendChild(btn);
   }
-  replacebar.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-replace]');
-    if (btn) setReplaceType(btn.dataset.replace);
-  });
-  setReplaceType(replaceType);
+  tray.append(roadGroup, lotGroup);
+  trayEl.appendChild(tray);
 
-  const hintEl = document.getElementById('hint');
-  const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  const baseHint = coarsePointer ? TOUCH_HINT : DESKTOP_HINT;
-  hintEl.textContent = baseHint;
+  const trayTitle = roadGroup.querySelector('#tray-title');
+  const replaceToggleEl = roadGroup.querySelector('#replace-toggle');
+  const roadModesEl = roadGroup.querySelector('#road-modes');
 
-  let tool = 'select';
+  // --- tool interactions ------------------------------------------------------
+  const setCategory = (cat) => { selectCategory(toolState, cat); syncUI(); };
+  const setRoad = (key) => { selectRoadType(toolState, key); syncUI(); };
+  const setLot = (key) => { selectLotType(toolState, key); syncUI(); };
+  const setMode = (mode) => {
+    if (toolState.action === 'replace') return;
+    setDrawMode(toolState, mode);
+    syncUI();
+  };
+
   toolbar.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-tool]');
+    const btn = e.target.closest('button');
     if (!btn) return;
-    const t = btn.dataset.tool;
-    // clicking the active construction tool again turns construction off
-    // (same as Select) — a quick way out without hunting for Select
-    if (t === tool && t !== 'select' && t !== 'bulldoze') setTool('select');
-    else setTool(t);
+    const cat = btn.dataset.cat;
+    if (!cat) return;
+    if (cat === 'select' || cat === 'bulldoze') setCategory(cat);
+    else if (toolState.category === cat) setCategory('select'); // click active category → exit
+    else setCategory(cat);
+  });
+  roadCards.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-road]');
+    if (btn) setRoad(btn.dataset.road);
+  });
+  lotCards.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-lot]');
+    if (btn) setLot(btn.dataset.lot);
+  });
+  roadModesEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-mode]');
+    if (btn) setMode(btn.dataset.mode);
+  });
+  replaceToggleEl.addEventListener('click', () => {
+    toggleReplace(toolState);
+    syncUI();
   });
 
-  function setTool(t) {
-    tool = t;
-    setCost(null);
-    for (const btn of toolbar.querySelectorAll('button[data-tool]')) {
-      btn.classList.toggle('active', btn.dataset.tool === t);
+  function hintFor(tool) {
+    if (tool === 'select') return HINTS.select;
+    if (tool === 'bulldoze') return HINTS.bulldoze;
+    if (tool === 'replace') return HINTS.replace;
+    if (tool === 'curve') return HINTS.curve;
+    if (tool === 'fuelStation' || tool === 'depot') return HINTS.lot;
+    return HINTS.build;
+  }
+
+  function syncUI() {
+    const t = legacyTool(toolState);
+    const cat = toolState.category;
+    const tb = t === 'bulldoze' ? 'bulldoze' : t === 'select' ? 'select' : 'build';
+
+    // dock category highlight
+    for (const btn of toolbar.querySelectorAll('button[data-cat]')) {
+      const c = btn.dataset.cat;
+      btn.classList.toggle('active', c === cat);
     }
-    document.body.classList.toggle('building', t !== 'select' && t !== 'bulldoze');
+    // tray visibility
+    trayEl.hidden = !(cat === 'road' || cat === 'lot');
+    roadGroup.hidden = cat !== 'road';
+    lotGroup.hidden = cat !== 'lot';
+    // road cards / modes / replace toggle
+    for (const btn of roadCards.querySelectorAll('button[data-road]')) {
+      btn.classList.toggle('active', cat === 'road' && toolState.roadType === btn.dataset.road);
+    }
+    for (const btn of roadModesEl.querySelectorAll('button[data-mode]')) {
+      btn.classList.toggle('active', toolState.drawMode === btn.dataset.mode);
+      btn.disabled = toolState.action === 'replace';
+    }
+    replaceToggleEl.classList.toggle('active', toolState.action === 'replace');
+    trayTitle.textContent = toolState.action === 'replace' ? 'Replace with' : 'Build road';
+    // lot cards
+    for (const btn of lotCards.querySelectorAll('button[data-lot]')) {
+      btn.classList.toggle('active', cat === 'lot' && toolState.lotType === btn.dataset.lot);
+    }
+
+    setCost(null);
+    hintEl.textContent = hintFor(t);
+    document.body.classList.toggle('building', tb === 'build');
     document.body.classList.toggle('replacing', t === 'replace');
-    hintEl.textContent = t === 'replace'
-      ? (coarsePointer ? TOUCH_REPLACE_HINT : DESKTOP_REPLACE_HINT)
-      : baseHint;
+    document.body.classList.toggle('tray-open', !trayEl.hidden);
     onToolChange?.(t);
   }
 
-  let toastTimer = null;
+  // public API kept compatible with buildtools/main/tests
+  function setTool(t) {
+    applyLegacyTool(toolState, t);
+    syncUI();
+  }
+  function setReplaceType(t) {
+    applyLegacyTool(toolState, 'replace');
+    selectRoadType(toolState, t);
+    syncUI();
+  }
+
   function toast(msg, isError = true) {
     toastEl.textContent = msg;
     toastEl.classList.toggle('error', isError);
@@ -120,6 +230,7 @@ export function createHUD(onToolChange, onSpeedChange) {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
   }
+  let toastTimer = null;
 
   function update(s) {
     stats.budget.textContent = `$${Math.floor(s.budget).toLocaleString()}`;
@@ -141,17 +252,13 @@ export function createHUD(onToolChange, onSpeedChange) {
   // F4: the Service Depot tool unlocks with the first Fuel & Charge station
   // (stays unlocked after that). The disabled attribute also greys the button.
   function setDepotUnlocked(unlocked) {
-    const btn = toolbar.querySelector('#depotbtn');
+    const btn = document.getElementById('depotbtn');
     if (btn) btn.disabled = !unlocked;
   }
 
-  // --- simulation speed controls (pause / play / 4× fast-forward) -----------
-  // Buttons live in the topbar; the active button tracks the current speed.
-  // setSpeed is also called from the keyboard shortcut (Space toggles pause).
+  // --- simulation speed controls ----------------------------------------------
   let speed = 1;
   const timectl = document.getElementById('timectl');
-  // pause menu (minimal): visible while the sim is frozen; its single Reset
-  // action is registered by main.js — it needs save/boot access
   const pauseMenu = document.getElementById('pausemenu');
   let resetFn = null;
   pauseMenu?.querySelector('#resetbtn')?.addEventListener('click', () => resetFn?.());
@@ -169,5 +276,15 @@ export function createHUD(onToolChange, onSpeedChange) {
     setSpeed(Number(btn.dataset.speed));
   });
 
-  return { update, toast, setTool, setCost, setBuildActions, setResetAction, setSpeed, setDepotUnlocked, setReplaceType, get replaceType() { return replaceType; }, get tool() { return tool; }, get speed() { return speed; } };
+  // initial UI state (main calls hud.setTool('street') after wiring buildtools)
+  syncUI();
+
+  return {
+    update, toast, setTool, setCost, setBuildActions, setResetAction, setSpeed,
+    setDepotUnlocked, setReplaceType,
+    get replaceType() { return replaceTypeOf(toolState); },
+    get toolState() { return toolState; },
+    get tool() { return legacyTool(toolState); },
+    get speed() { return speed; },
+  };
 }

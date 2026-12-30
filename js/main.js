@@ -213,11 +213,15 @@ function setTimeScale(s) {
 }
 
 let build = null;
+let inspector = null;
 const hud = createHUD((tool) => {
   // building tools take over the left mouse button from the camera
   cam.setBuildMode(tool !== 'select' && tool !== 'bulldoze');
   // a tool switch drops any pending preview/chain/replace pick
   build?.cancel();
+  // the inspector and the build tray are mutually exclusive: picking an
+  // entity puts the UI in Select mode; choosing a build tool closes the panel
+  if (tool !== 'select') inspector?.clear();
 }, (s) => { timeScale = s; });
 // Pause-menu Reset (the only menu entry for now): wipe the autosave and any
 // ?seed= / #s= pin, then reload into a brand-new city. `resetting` keeps the
@@ -252,7 +256,7 @@ vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
 
 // car inspector: select a car in Select mode → ring marker, route overlay,
 // identity panel with a derived licence plate, optional follow camera
-const inspector = createInspector({
+inspector = createInspector({
   scene,
   camera: cam.camera,
   domElement: renderer.domElement,

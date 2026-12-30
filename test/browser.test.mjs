@@ -138,7 +138,7 @@ try {
   //    dragging (zoom is suspended for the curve tool).
   //    Wheel deltas are scaled by pixel distance (BEND_STEP per 100 px) with
   //    a per-event clamp, so this single -240 event bends ≈ +7.2 m.
-  await page.click('#toolbar button[data-tool="curve"]');
+  await page.click('#road-modes button[data-mode="curve"]');
   const segCountBeforeCurve = await page.evaluate(() => window.__game.net.segments.size);
   const plan2 = await planBuild('Housing South', plan1.b);
   check('a valid build direction exists from Housing South', !!plan2);
@@ -160,7 +160,7 @@ try {
   check('curved road committed as a sampled arc', curve.n > 10 && curve.len > 70);
 
   // 4b. a third road from another district; spend must equal the sum charged
-  await page.click('#toolbar button[data-tool="street"]');
+  await page.click('#road-cards button[data-tool="street"]');
   const plan3 = await planBuild('Commercial', plan2.b);
   check('a valid build direction exists from Commercial', !!plan3);
   await drag(plan3.a, plan3.b);
@@ -638,7 +638,8 @@ try {
     window.__game.setTimeScale(0);
     window.__game.econ.budget += 5000; // headroom for the placement
   });
-  await page.click('#toolbar button[data-tool="fuelStation"]');
+  await page.click('#toolbar button[data-cat="lot"]');
+  await page.click('#lot-cards button[data-tool="fuelStation"]');
   const spot = await page.evaluate(() => {
     const g = window.__game;
     // a lot beside the straight connector between two anchors (any segment

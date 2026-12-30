@@ -58,13 +58,16 @@ try {
   }, target);
   await page.waitForTimeout(400);
 
-  await page.click('#toolbar button[data-tool="replace"]');
+  await page.evaluate(() => {
+    document.querySelector('#road-cards button[data-tool="oneway"]').click();
+    document.querySelector('#replace-toggle').click();
+  });
   await page.waitForTimeout(200);
   const ui = await page.evaluate(() => ({
-    activeTool: window.__game.build ? document.querySelector('#toolbar button[data-tool="replace"]').classList.contains('active') : false,
+    activeTool: document.getElementById('replace-toggle').classList.contains('active'),
     replacing: document.body.classList.contains('replacing'),
-    barVisible: getComputedStyle(document.getElementById('replacebar')).display,
-    replaceType: document.getElementById('replacebar').querySelector('button[data-replace].active')?.dataset.replace,
+    barVisible: getComputedStyle(document.getElementById('tool-tray')).display,
+    replaceType: document.querySelector('#road-cards button.active')?.dataset.road,
     hint: document.getElementById('hint').textContent,
   }));
   console.log('replace UI:', JSON.stringify(ui));

@@ -129,7 +129,10 @@ try {
   });
   if (gspot) {
     await lookAt({ x: gspot.x, y: 0, z: gspot.z }, { x: gspot.x - 30, y: 85, z: gspot.z + 100 });
-    await page.click('#toolbar button[data-tool="fuelStation"]');
+    await page.evaluate(() => {
+      document.querySelector('#toolbar button[data-cat="lot"]').click();
+      document.querySelector('#lot-cards button[data-tool="fuelStation"]').click();
+    });
     const gscr = await page.evaluate((p) => window.__game.worldToScreen(p.x, p.z), gspot);
     await page.mouse.move(gscr.x, gscr.y);
     await page.waitForTimeout(150);
@@ -211,7 +214,10 @@ try {
   });
   if (spot) {
     await lookAt({ x: spot.x, y: 0, z: spot.z }, { x: spot.x - 30, y: 85, z: spot.z + 100 });
-    await page.click('#toolbar button[data-tool="fuelStation"]');
+    await page.evaluate(() => {
+      document.querySelector('#toolbar button[data-cat="lot"]').click();
+      document.querySelector('#lot-cards button[data-tool="fuelStation"]').click();
+    });
     const scr = await page.evaluate((p) => window.__game.worldToScreen(p.x, p.z), spot);
     await page.mouse.move(scr.x, scr.y);
     await page.waitForTimeout(150);

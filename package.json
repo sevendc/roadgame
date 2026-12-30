@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Static-web traffic simulator / road building game (three.js, plain JS)",
   "scripts": {
-    "test": "node test/smoke.mjs && node test/curve.test.mjs && node test/buildtool.test.mjs && node test/oneway.test.mjs && node test/replace.test.mjs && node test/turns.test.mjs && node test/repair.test.mjs && node test/markings.test.mjs && node test/houses.test.mjs && node test/buildings.test.mjs && node test/cars.test.mjs && node test/inspector.test.mjs && node test/fuel.test.mjs && node test/service.test.mjs && node test/districts.test.mjs && node test/growth.test.mjs && node test/savegame.test.mjs",
+    "test": "node test/smoke.mjs && node test/curve.test.mjs && node test/toolModel.test.mjs && node test/buildtool.test.mjs && node test/oneway.test.mjs && node test/replace.test.mjs && node test/turns.test.mjs && node test/repair.test.mjs && node test/markings.test.mjs && node test/houses.test.mjs && node test/buildings.test.mjs && node test/cars.test.mjs && node test/inspector.test.mjs && node test/fuel.test.mjs && node test/service.test.mjs && node test/districts.test.mjs && node test/growth.test.mjs && node test/savegame.test.mjs",
     "test:browser": "node test/browser.test.mjs",
     "start": "npx --yes serve ."
   },

@@ -84,6 +84,16 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #topbar .stat b { color: var(--text-bright); font-size: 14px; font-variant-numeric: tabular-nums; }
 #topbar .stat b.low { color: var(--danger); }
 #topbar .stat b.warn { color: var(--warn); }
+#topbar .version {
+  align-self: center;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 #timectl {
   display: flex; gap: 4px; align-items: center;

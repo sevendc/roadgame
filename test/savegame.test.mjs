@@ -6,8 +6,10 @@
 import { createNetwork, buildFromLines, ensureAnchors, buildGraph, addSegment } from '../js/core/roadgraph.js';
 import { createDistricts } from '../js/core/districts.js';
 import { createEconomy } from '../js/core/economy.js';
-import { createFleet, trafficStep } from '../js/core/traffic.js';
+import { createFleet, trafficStep, spawnCar } from '../js/core/traffic.js';
 import { createDemand, demandTick, seedResidents } from '../js/core/demand.js';
+import { findRoute } from '../js/core/pathfinding.js';
+import { VEHICLE_TYPES } from '../js/data/vehicles.js';
 import { captureGame, applyGame, encodeSave, decodeSave } from '../js/core/savegame.js';
 import { TEST_MAP, createMapNetwork } from '../js/data/maps/testmap.js';
 import { mulberry32 } from '../js/core/math2d.js';
@@ -122,6 +124,39 @@ const step = (w, n) => {
     if (!Number.isFinite(c.x) || !Number.isFinite(c.z) || !Number.isFinite(c.v)) nan = true;
   }
   check('restored world simulates cleanly', !nan && r.fleet.cars.length > 0);
+}
+
+// --- 1b. mid-crossing car on a player-built road survives restore --------------
+// applyGame used to re-derive the connector from the graph built BEFORE the
+// saved segments were restored, so a car mid-junction on a player-built road
+// (absent from that stale graph) was silently dropped.
+{
+  const w = buildWorld(true);
+  const d1east = w.net.anchors.get('D1').find((k) => w.graph.nodes.get(k).x === 60);
+  const d2east = w.net.anchors.get('D2').find((k) => w.graph.nodes.get(k).x === 180);
+  const route = findRoute(w.graph, VEHICLE_TYPES.cityCar, d1east, d2east);
+  check('test setup: route across the player connector', !!route && route.edges.length > 1);
+  const fleet = createFleet();
+  const car = spawnCar(fleet, w.graph, 'cityCar', route.edges, route.freeFlowTime, d1east, d2east);
+  const pIdx = route.edges.findIndex((id) => !w.net.segments.get(Number(id.split('#')[0])).locked);
+  check('test setup: route uses the player connector', pIdx >= 0);
+  const pe = w.graph.edges.get(route.edges[pIdx]);
+  car.edgeIdx = pIdx;
+  car.edgeId = pe.id;
+  car.laneIdx = 0;
+  car.s = pe.lanes[0].length - 2;
+  let connOnPlayer = false;
+  for (let i = 0; i < 120; i++) {
+    trafficStep(fleet, w.graph, 1 / 30, { onArrive: () => {} });
+    if (car.mode === 'conn' && car.edgeId === pe.id) { connOnPlayer = true; break; }
+  }
+  check('test setup: car is mid-crossing on the player connector', connOnPlayer);
+  const save = JSON.parse(JSON.stringify(captureGame({ seed: 7, districts: w.reg, net: w.net, econ: w.econ, fleet, dem: w.dem })));
+  const r = buildWorld(false);
+  applyGame(save, { districts: r.reg, net: r.net, graph: r.graph, econ: r.econ, fleet: r.fleet, dem: r.dem });
+  check('mid-crossing car on a player road survives restore',
+    r.fleet.cars.length === 1 && r.fleet.cars[0].id === car.id
+    && r.fleet.cars[0].mode === 'conn' && !!r.fleet.cars[0].conn);
 }
 
 // --- 2. growth state round-trips (districts grown before saving) --------------

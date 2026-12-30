@@ -14,7 +14,7 @@
 // writing local FILES would need the File System Access API + a permission
 // prompt — export/import buttons can come later if wanted.
 
-import { restoreSegments } from './roadgraph.js';
+import { restoreSegments, buildGraph } from './roadgraph.js';
 import { getConn } from './traffic.js';
 import { makeDistrict, TYPE_COLORS, rectFromCells, deriveAnchors } from './districts.js';
 import { STATION_COST } from './service.js';
@@ -143,6 +143,10 @@ export function applyGame(save, { districts, net, graph, econ, fleet, dem, servi
       ?? service.stations.some((s) => (s.kind ?? 'fuel') === 'fuel');
   }
 
+  // the graph passed in was built BEFORE the saved segments were restored —
+  // rebuild from the live network so mid-crossing cars on player-built roads
+  // find their edges/connector (otherwise they were silently dropped on load)
+  const liveGraph = buildGraph(net);
   fleet.cars.length = 0;
   fleet.byId.clear();
   for (const c of save.cars ?? []) {
@@ -155,12 +159,12 @@ export function applyGame(save, { districts, net, graph, econ, fleet, dem, servi
     car.fuel = c.fuel ?? 1;
     // mid-crossing cars: re-derive the connector from the (id-stable) graph
     if (car.mode === 'conn') {
-      const conn = getConn(graph, car.edgeId, car.laneIdx, car.nextEdgeId, car.nextLaneIdx);
+      const conn = getConn(liveGraph, car.edgeId, car.laneIdx, car.nextEdgeId, car.nextLaneIdx);
       if (!conn) continue; // junction vanished — drop the car (cannot happen with stable ids)
       car.conn = conn;
     }
     const nodeKey = car.crossNode;
-    car.crossNode = nodeKey ? (graph.nodes.get(nodeKey) ?? null) : null;
+    car.crossNode = nodeKey ? (liveGraph.nodes.get(nodeKey) ?? null) : null;
     fleet.cars.push(car);
     fleet.byId.set(car.id, car);
   }

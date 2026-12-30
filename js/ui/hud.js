@@ -19,6 +19,17 @@ const HINTS = {
 
 export function createHUD(onToolChange, onSpeedChange) {
   const root = document.getElementById('hud');
+
+  // small version badge in the topbar — package.json is the single source of
+  // truth; the HTML carries the same fallback text for a no-fetch/first paint
+  const versionEl = document.getElementById('version');
+  if (versionEl) {
+    fetch(new URL('../../package.json', import.meta.url))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((pkg) => { if (pkg?.version) versionEl.textContent = `v${pkg.version}`; })
+      .catch(() => { /* keep the HTML fallback */ });
+  }
+
   const stats = {
     budget: document.getElementById('st-budget'),
     trips: document.getElementById('st-trips'),

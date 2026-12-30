@@ -268,6 +268,34 @@ export function removeSegment(net, id) {
   return true;
 }
 
+// Replace an existing segment's road type in place (same geometry/endpoints).
+// `reverse` reverses the polyline, which chooses the traffic direction when
+// the new type is one-way (a one-way builds only its dir-0 edge a→b).
+// `costPaid` updates the segment's sunk cost (caller charges the upgrade).
+// The old id is recorded in net.lineage so repairFleet remaps driving cars;
+// cars whose direction no longer exists are re-routed by its fallback.
+// Returns { id, seg, oldId, oldType, unchanged? } or null.
+export function replaceSegmentType(net, id, newType, { reverse = false, costPaid = null } = {}) {
+  const seg = net.segments.get(id);
+  if (!seg || !ROAD_TYPES[newType]) return null;
+  if (seg.type === newType && !reverse) {
+    return { id: seg.id, seg, oldId: seg.id, oldType: seg.type, unchanged: true };
+  }
+  const oldId = seg.id;
+  const oldType = seg.type;
+  const pts = reverse
+    ? seg.pts.slice().reverse().map((p) => ({ x: p.x, z: p.z }))
+    : seg.pts;
+  const locked = seg.locked;
+  const paid = costPaid ?? seg.costPaid ?? 0;
+  removeSegment(net, oldId);
+  const newSeg = createSegment(net, pts, newType, locked, paid);
+  if (!newSeg) return null;
+  const total = pathLength(pts);
+  net.lineage.set(oldId, [{ id: newSeg.id, s0: 0, s1: total, flip: reverse }]);
+  return { id: newSeg.id, seg: newSeg, oldId, oldType };
+}
+
 // Save/restore: rebuild the network from persisted segments with their ids
 // preserved, so the lane graph (built afterwards) reproduces identical edge
 // ids and every saved car route stays valid. Node keys are re-derived from

@@ -24,9 +24,9 @@
 // road follows the drawing finger only.
 
 import * as THREE from 'three';
-import { CELL, dist, arcPoints, projectPointPath, segSegIntersect } from '../core/math2d.js';
+import { CELL, dist, arcPoints, projectPointPath, segSegIntersect, pathLength } from '../core/math2d.js';
 import { cellRect, parseCell } from '../core/districts.js';
-import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, nearMissExtend, commitPath } from '../core/roadgraph.js';
+import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, nearMissExtend, commitPath, replaceSegmentType } from '../core/roadgraph.js';
 import { isWater, height, groundHeight } from '../core/terrain.js';
 import { charge, refund } from '../core/economy.js';
 import { canPlaceStation, STATION_COST, DEPOT_COST } from '../core/service.js';
@@ -179,6 +179,8 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   let pending = null;   // { sx, sy, snap } — left button down, drag-vs-click undecided
   let chain = null;     // { anchor, tool, stack: [{ segId, cost, start }] } | null
   let rightDown = null; // { x, y } — right button down, click-vs-pan undecided
+  let replacePick = null;   // { segId, start: {x,z}, cur: {x,z} } while pressing on a road
+  let replaceHoverId = null; // segment under the cursor in Replace mode
 
   // --- touch bookkeeping ---------------------------------------------------------
   // Touch pointers must coexist with OrbitControls' pinch gestures: the first
@@ -318,6 +320,92 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     hud.setCost?.(affordable ? text : `${text} · over budget`, !affordable);
   }
 
+  // --- Replace tool (change an existing road's type, incl. locked district roads)
+  const replacementType = () => hud.replaceType ?? 'oneway';
+
+  function nearestSegment(p, maxD = 10) {
+    const { net } = getState();
+    let best = null;
+    for (const seg of net.segments.values()) {
+      const r = projectPointPath(p, seg.pts);
+      if (r.d < maxD && (!best || r.d < best.d)) best = { d: r.d, seg };
+    }
+    return best?.seg ?? null;
+  }
+
+  function replacementCost(seg, newType) {
+    if (seg.type === newType) return 0;
+    const oldRate = ROAD_TYPES[seg.type]?.costPerM ?? 0;
+    const newRate = ROAD_TYPES[newType]?.costPerM ?? 0;
+    return Math.max(0, Math.round(pathLength(seg.pts) * (newRate - oldRate)));
+  }
+
+  // one-way direction from the drag vector projected on the segment (a→b);
+  // a plain click keeps the segment's own orientation
+  function replacementReverse(seg, pick) {
+    if (replacementType() !== 'oneway' || !pick) return false;
+    const dx = pick.cur.x - pick.start.x, dz = pick.cur.z - pick.start.z;
+    if (Math.hypot(dx, dz) < 4) return false;
+    const ax = seg.pts.at(-1).x - seg.pts[0].x, az = seg.pts.at(-1).z - seg.pts[0].z;
+    return dx * ax + dz * az < 0;
+  }
+
+  function updateReplacePreview() {
+    const { net } = getState();
+    const segId = replacePick?.segId ?? replaceHoverId;
+    const seg = segId != null ? net.segments.get(segId) : null;
+    if (!seg) { clearPreview(); return; }
+    const type = replacementType();
+    const def = ROAD_TYPES[type];
+    if (!def) { clearPreview(); return; }
+    const reverse = replacementReverse(seg, replacePick);
+    const same = seg.type === type && !reverse;
+    const cost = replacementCost(seg, type);
+    const affordable = cost <= econ.budget;
+    const pts = reverse ? seg.pts.slice().reverse() : seg.pts;
+    showPreview(pts, type, affordable);
+    if (same) {
+      hud.setCost?.(`Already ${def.name}`, false);
+    } else {
+      const oldName = ROAD_TYPES[seg.type]?.name ?? seg.type;
+      let text = `${oldName} → ${def.name} · $${cost.toLocaleString()}`;
+      if (!affordable) text += ' · over budget';
+      hud.setCost?.(text, !affordable);
+    }
+    // the one-way preview arrow inside showPreview uses the preview polyline's
+    // own direction; reverse pts above so the arrow matches the drag direction
+  }
+
+  function commitReplace(pick) {
+    const { net } = getState();
+    const seg = net.segments.get(pick.segId);
+    if (!seg) { clearPreview(); return; }
+    const type = replacementType();
+    const def = ROAD_TYPES[type];
+    if (!def) { clearPreview(); return; }
+    const reverse = replacementReverse(seg, pick);
+    if (seg.type === type && !reverse) {
+      hud.toast?.(`Already ${def.name}`, false);
+      clearPreview();
+      return;
+    }
+    const cost = replacementCost(seg, type);
+    if (!charge(econ, cost)) { hud.toast('Not enough budget'); clearPreview(); return; }
+    const res = replaceSegmentType(net, seg.id, type, {
+      reverse,
+      costPaid: (seg.costPaid ?? 0) + cost,
+    });
+    if (!res) {
+      refund(econ, cost);
+      hud.toast('Could not replace road');
+      clearPreview();
+      return;
+    }
+    onChange();
+    clearPreview();
+    hud.toast?.(`Road replaced with ${def.name}${seg.locked ? '' : ` ($${cost.toLocaleString()})`}`, false);
+  }
+
   function setAnchorMarker(p) {
     anchorMarker.position.set(p.x, 0.15, p.z);
     anchorMarker.visible = true;
@@ -352,6 +440,8 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
   function cancelBuild() {
     pending = null;
     buildPointer = null;
+    replacePick = null;
+    replaceHoverId = null;
     if (touchDrag) setTouchCameraLock(false);
     if (dragging) {
       dragging = false;
@@ -454,6 +544,24 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       return;
     }
     if (tool === 'bulldoze') { endChain(); doze(groundPoint(e)); return; }
+    if (tool === 'replace') {
+      // pick the road under the pointer; direction (for one-way) can be set
+      // by dragging along the road before releasing
+      endChain();
+      replacePick = null;
+      const p = groundPoint(e);
+      if (p) {
+        const seg = nearestSegment(p);
+        if (seg) replacePick = { segId: seg.id, start: p, cur: p };
+      }
+      if (replacePick) {
+        updateReplacePreview();
+        domElement.setPointerCapture?.(e.pointerId);
+      }
+      return;
+    }
+    replacePick = null;
+    replaceHoverId = null;
     if (chain && chain.tool !== tool) endChain(); // switched road type → chain is stale
     const p = groundPoint(e);
     if (!p) return;
@@ -469,6 +577,20 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     if (isTouch(e) && buildPointer != null && e.pointerId !== buildPointer) return;
     const p = groundPoint(e);
     if (!p) return;
+    if (hud.tool === 'replace') {
+      snapMarker.visible = false;
+      stationPreview.visible = false;
+      if (replacePick) {
+        replacePick.cur = p;
+        updateReplacePreview();
+      } else {
+        const seg = nearestSegment(p);
+        replaceHoverId = seg?.id ?? null;
+        if (seg) updateReplacePreview();
+        else clearPreview();
+      }
+      return;
+    }
     if (dragging) {
       const raw = constrainEnd(startPt, p);
       lastValid = evaluatePath(startPt, raw, bend);
@@ -535,6 +657,13 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       return;
     }
     if (e.button !== 0) return;
+    if (hud.tool === 'replace') {
+      const pick = replacePick;
+      replacePick = null;
+      replaceHoverId = null;
+      if (pick) commitReplace(pick);
+      return;
+    }
     // try/finally so touch flags always reset once the last finger lifts —
     // including the paths that return early below
     try {
@@ -721,6 +850,8 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       get chain() { return chain; },
       get dragging() { return dragging; },
       get pending() { return pending; },
+      get replacePick() { return replacePick; },
+      get replaceHoverId() { return replaceHoverId; },
     },
   };
 }

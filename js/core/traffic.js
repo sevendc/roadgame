@@ -857,16 +857,20 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
 export function repairFleet(fleet, graph, net) {
   const lineage = net?.lineage ?? new Map();
 
-  // resolve one old edge id against the lineage graph (recursive, depth-capped)
+  // resolve one old edge id against the lineage graph (recursive, depth-capped).
+  // `flip` marks a lineage piece whose polyline was reversed (road replace),
+  // so dir 0 maps to dir 1 and vice versa.
   const remapEdge = (oldEdgeId, depth = 0) => {
     if (graph.edges.has(oldEdgeId)) return [oldEdgeId];
     if (depth > 4) return null;
     const [segId, dir] = oldEdgeId.split('#');
-    const pieces = lineage.get(segId);
+    // net.segments / lineage keys are numeric segment ids, edge ids are strings
+    const pieces = lineage.get(segId) ?? lineage.get(Number(segId));
     if (!pieces?.length) return null;
     const out = [];
     for (const p of pieces) {
-      const m = remapEdge(`${p.id}#${dir}`, depth + 1);
+      const effDir = p.flip ? (dir === '0' ? '1' : '0') : dir;
+      const m = remapEdge(`${p.id}#${effDir}`, depth + 1);
       if (m) out.push(...m);
     }
     return out.length ? out : null;
@@ -880,9 +884,15 @@ export function repairFleet(fleet, graph, net) {
       // set parkEdgeId on the shoulder spot they occupy, same check; refuel
       // cars keep the arrival edge while they sit on the station lot)
       if (car.parkEdgeId && !graph.edges.has(car.parkEdgeId)) {
-        fleet.cars.splice(i, 1);
-        fleet.byId.delete(car.id);
-        fleet.despawnLog?.push({ t: Math.round(fleet.simT), id: car.id, reason: 'park-spot-edge-gone' });
+        const mapped = remapEdge(car.parkEdgeId)?.[0];
+        if (mapped && graph.edges.has(mapped)) {
+          car.parkEdgeId = mapped;
+          car.parkNode = graph.edges.get(mapped).to;
+        } else {
+          fleet.cars.splice(i, 1);
+          fleet.byId.delete(car.id);
+          fleet.despawnLog?.push({ t: Math.round(fleet.simT), id: car.id, reason: 'park-spot-edge-gone' });
+        }
       }
       continue;
     }
@@ -981,15 +991,16 @@ export function repairFleet(fleet, graph, net) {
         }
       }
     } else {
-      const pieces = lineage.get(segId);
+      const pieces = lineage.get(segId) ?? lineage.get(Number(segId));
       let mapped = false;
       if (pieces && car.mode === 'lane') {
         for (const p of pieces) {
           if (car.s >= p.s0 - 0.5 && car.s <= p.s1 + 0.5) {
-            const eid = `${p.id}#${dir}`;
+            const effDir = p.flip ? (dir === '0' ? '1' : '0') : dir;
+            const eid = `${p.id}#${effDir}`;
             if (graph.edges.has(eid)) {
               car.edgeId = eid;
-              car.s = Math.max(0.01, car.s - p.s0);
+              car.s = Math.max(0.01, p.flip ? (p.s1 - car.s) : (car.s - p.s0));
               mapped = true;
               break;
             }

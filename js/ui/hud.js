@@ -3,6 +3,8 @@
 // hint line differs between mouse/trackpad and touch screens
 const DESKTOP_HINT = '1) Pick a road type  2) Left-drag to build, or click-click-click to chain a road · Curve tool: scroll bends the arc · Shift+drag: pan · Right-drag: rotate · Right-click: cancel · Backspace: undo';
 const TOUCH_HINT = '1) Pick a road type  2) Drag: build road · Tap-tap-tap: chain · Pinch: zoom + pan · Select tool: orbit';
+const DESKTOP_REPLACE_HINT = 'Replace: click a road to change its type (district roads included) · Drag along it to set a one-way direction · Esc: exit';
+const TOUCH_REPLACE_HINT = 'Replace: tap a road to change its type · Drag along it to set a one-way direction · Done: exit';
 
 export function createHUD(onToolChange, onSpeedChange) {
   const root = document.getElementById('hud');
@@ -62,9 +64,38 @@ export function createHUD(onToolChange, onSpeedChange) {
     costEl.classList.add('show');
   }
 
+  // Replace-tool target picker: visible while the Replace tool is active. The
+  // actual road-type keys live here; buildtools reads hud.replaceType.
+  let replaceType = 'oneway';
+  const replacebar = document.createElement('div');
+  replacebar.id = 'replacebar';
+  const rbTitle = document.createElement('div');
+  rbTitle.className = 'rb-title';
+  rbTitle.textContent = 'Replace with';
+  replacebar.appendChild(rbTitle);
+  for (const [key, label] of [['dirt', 'Dirt'], ['street', 'Street'], ['avenue', 'Avenue'], ['highway', 'Highway'], ['oneway', '→ One-way']]) {
+    const btn = document.createElement('button');
+    btn.dataset.replace = key;
+    btn.textContent = label;
+    replacebar.appendChild(btn);
+  }
+  root.appendChild(replacebar);
+  function setReplaceType(t) {
+    replaceType = t;
+    for (const btn of replacebar.querySelectorAll('button[data-replace]')) {
+      btn.classList.toggle('active', btn.dataset.replace === t);
+    }
+  }
+  replacebar.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-replace]');
+    if (btn) setReplaceType(btn.dataset.replace);
+  });
+  setReplaceType(replaceType);
+
   const hintEl = document.getElementById('hint');
   const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  hintEl.textContent = coarsePointer ? TOUCH_HINT : DESKTOP_HINT;
+  const baseHint = coarsePointer ? TOUCH_HINT : DESKTOP_HINT;
+  hintEl.textContent = baseHint;
 
   let tool = 'select';
   toolbar.addEventListener('click', (e) => {
@@ -84,6 +115,10 @@ export function createHUD(onToolChange, onSpeedChange) {
       btn.classList.toggle('active', btn.dataset.tool === t);
     }
     document.body.classList.toggle('building', t !== 'select' && t !== 'bulldoze');
+    document.body.classList.toggle('replacing', t === 'replace');
+    hintEl.textContent = t === 'replace'
+      ? (coarsePointer ? TOUCH_REPLACE_HINT : DESKTOP_REPLACE_HINT)
+      : baseHint;
     onToolChange?.(t);
   }
 
@@ -144,5 +179,5 @@ export function createHUD(onToolChange, onSpeedChange) {
     setSpeed(Number(btn.dataset.speed));
   });
 
-  return { update, toast, setTool, setCost, setBuildActions, setResetAction, setSpeed, setDepotUnlocked, get tool() { return tool; }, get speed() { return speed; } };
+  return { update, toast, setTool, setCost, setBuildActions, setResetAction, setSpeed, setDepotUnlocked, setReplaceType, get replaceType() { return replaceType; }, get tool() { return tool; }, get speed() { return speed; } };
 }

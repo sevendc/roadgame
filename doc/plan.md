@@ -29,7 +29,8 @@ Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F4 + F3 towing done** · Las
 > flavor stats panel (residents etc.): inspector.md I5.
 > Feature plan: **GUI Rework** — explicit tool modes (curve as its own
 > tool), grouped tool palette, consistent cost feedback, per-tool hints
-> (plan.md M7, owner idea 2026-12-29, scope draft).
+> (plan.md M7, owner idea 2026-12-29, scope draft) — full plan:
+> [ui-overhaul.md](ui-overhaul.md).
 > Feature plan: **Tutorial & Tech Tree** — guided tour of the normal map
 > (dirt roads first), milestone-driven unlock points spent in a small
 > tech tree (street/curve/avenue/highway/station), chapter dialogs teach
@@ -1341,7 +1342,9 @@ state.
 Rework the tool/HUD layer as one coherent pass instead of piecemeal
 additions — the toolbar grew tool-by-tool (roads, station, depot,
 bulldoze) and the interaction grammar is inconsistent (curve is a wheel
-modifier, not a tool; known issue #9). Candidate scope:
+modifier, not a tool; known issue #9). Full design and phased implementation
+plan (with Cities: Skylines research notes): **[ui-overhaul.md](ui-overhaul.md)**.
+Candidate scope:
 
 - [x] **Explicit tool modes** — straight / curve / dirt as separate
       buttons (curve stops being a wheel-bend modifier on the straight

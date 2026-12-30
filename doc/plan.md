@@ -125,12 +125,15 @@ were already fixed** in PRs #5/#6 (commits `317212e`, `229fb3d`, `956e273`)
 - **Fixed: easier way out of construction mode.** Clicking the active road
   tool again returns to Select; Esc with no active chain (and no drag pending)
   also returns to Select. Backspace/chain Undo unchanged.
+- **Fixed (2026-12-30): converting district roads to one-way.** New ⟳ Replace
+  tool (see the Replace tool record below) can change any segment's type,
+  including locked district roads, and drag direction sets the one-way flow.
 - **Deferred (feature work):**
   - Building click list / disable construction when selecting a building, and
     showing building “areas of effect” — the building inspector (M6) does not
     exist yet; needs a design for building stats/influence radii.
-  - Converting locked district roads to one-way — there is no road-upgrade
-    flow yet (M3); the one-way first slice covers newly drawn roads only.
+  - Gating Replace behind a tech-tree unlock — the tutorial/tech-tree module
+    (`doc/tutorial.md`) is still planned; the tool currently ships unlocked.
 
 ## Implementation status
 
@@ -785,6 +788,34 @@ relaxing stepwise when crowded. Details + checklist in
 - **Tests**: `test/oneway.test.mjs` (graph shape, route both ways, a car
   end-to-end, T-junction turn rules, validation, chevron paint); wired
   into `npm test`.
+
+### Replace tool — road-type upgrades, incl. district roads → one-way (done 2026-12-30)
+- **Core API** (`roadgraph.js` `replaceSegmentType(net, id, newType, { reverse, costPaid })`):
+  replaces a segment's road type while keeping its geometry, endpoints and
+  locked flag. Creates a fresh segment id and records `net.lineage` (with a
+  `flip` flag when the polyline is reversed) so `repairFleet` remaps driving
+  cars, parked cars' `parkEdgeId`, and the remaining route; cars whose
+  direction no longer exists are re-routed by the existing fallback.
+  `repairFleet` also fixed lineage lookups with numeric vs string segment ids.
+- **UI** (`index.html`, `hud.js`, `buildtools.js`): new ⟳ Replace tool with a
+  target picker (`Dirt / Street / Avenue / Highway / → One-way`, default
+  One-way). Hovering a road highlights the segment and shows
+  `Old type → New type · $cost` in the cost chip. Clicking replaces the segment;
+  dragging along it sets the one-way direction (drag opposite the segment
+  orientation reverses it). Locked district roads are editable (and stay
+  locked, so they still can't be bulldozed). Upgrade cost = the positive price
+  difference (`max(0, newRate − oldRate) × length`), matching §7's "upgrades
+  (difference)"; district street → one-way is therefore $0, while one-way →
+  avenue costs $15/m.
+- **Tests** (`test/replace.test.mjs`, wired into `npm test`): core replace
+  semantics + reversal + invalid type, locked district road conversion keeps
+  `locked`, `repairFleet` remaps a driving car, a parked car and completes the
+  trip, and the fake-DOM buildtool flow verifies hover cost, drag-to-replace
+  and reverse-drag. Ad-hoc browser check `test/shot-replace.mjs` screenshots the
+  preview and committed chevrons.
+- **Future hook**: the Replace tool can be gated behind the planned tutorial /
+  tech tree (`doc/tutorial.md`) by checking a `tech.isUnlocked('replace')`
+  predicate in `hud.setTool`/buildtools; no gating exists yet.
 
 ### Traffic stability — cars disappearing + the junction dance (done 2026-12-29, known issues #5/#6)
 Both bugs shared one root: `repairFleet` runs on every network edit (growth

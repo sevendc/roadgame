@@ -212,9 +212,12 @@ function setTimeScale(s) {
   hud.setSpeed(s);
 }
 
+let build = null;
 const hud = createHUD((tool) => {
   // building tools take over the left mouse button from the camera
   cam.setBuildMode(tool !== 'select' && tool !== 'bulldoze');
+  // a tool switch drops any pending preview/chain/replace pick
+  build?.cancel();
 }, (s) => { timeScale = s; });
 // Pause-menu Reset (the only menu entry for now): wipe the autosave and any
 // ?seed= / #s= pin, then reload into a brand-new city. `resetting` keeps the
@@ -282,7 +285,7 @@ const state = {
     roads = rebuildRoads(scene, net);
     trees.update(net);
   }
-  const build = createBuildTools({
+  build = createBuildTools({
     scene,
     camera: cam.camera,
     domElement: renderer.domElement,

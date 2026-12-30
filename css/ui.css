@@ -196,6 +196,38 @@ body.building #buildbar { display: flex; }
   font-weight: 600;
 }
 
+/* Replace tool target picker: sits under the Undo/Done buildbar */
+#replacebar {
+  position: absolute; top: 58px; right: 12px;
+  display: none; flex-direction: column; gap: 4px;
+  background: rgba(16, 22, 28, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 6px;
+  pointer-events: auto;
+  backdrop-filter: blur(6px);
+}
+body.replacing #replacebar { display: flex; }
+#replacebar .rb-title {
+  color: #9aa7b2; font-size: 10px;
+  letter-spacing: 0.08em; text-transform: uppercase;
+  padding: 2px 4px;
+}
+#replacebar button {
+  background: rgba(40, 52, 64, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #cdd6dd;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+#replacebar button:hover { background: rgba(40, 52, 64, 0.95); }
+#replacebar button.active { background: #2f4a63; border-color: #5b9bd5; color: #fff; }
+
 /* live build cost / validation reason while drawing or previewing */
 #cost {
   position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%);
@@ -301,6 +333,20 @@ body.building #buildbar { display: flex; }
 
   /* below the wrapped topbar */
   #toast { top: 100px; }
+
+  /* Replace picker: horizontal strip above the hint, below the wrapped topbar */
+  #replacebar {
+    top: auto;
+    right: auto;
+    left: 50%;
+    bottom: calc(185px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: calc(100vw - 16px);
+  }
+  #replacebar .rb-title { width: 100%; text-align: center; }
 }
 
 /* --- car inspector (doc/inspector.md): selection panel ----------------------- */

@@ -63,6 +63,9 @@ try {
   // 1. boot
   const booted = await page.evaluate(() => !!window.__game && !!window.__game.net);
   check('game booted (window.__game present)', booted);
+  const pkgVersion = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')).version;
+  const versionText = await page.evaluate(() => document.getElementById('version')?.textContent);
+  check('UI shows the package.json version', versionText === `v${pkgVersion}`);
   const before = await page.evaluate(() => window.__game.net.segments.size);
   check('locked district roads loaded', before > 10);
   const layout = await page.evaluate(() => ({

@@ -40,6 +40,16 @@ body.building #app canvas { cursor: crosshair; }
 #topbar .stat b { color: #f2f5f7; font-size: 14px; font-variant-numeric: tabular-nums; }
 #topbar .stat b.low { color: #ff6a5a; }
 #topbar .stat b.warn { color: #ffb44d; }
+#topbar .version {
+  align-self: center;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  color: #7c8892;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 /* simulation speed controls: pause / play / 4× fast-forward */
 #timectl { display: flex; gap: 4px; align-items: center; padding-left: 4px; border-left: 1px solid rgba(255,255,255,0.08); pointer-events: auto; }

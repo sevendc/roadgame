@@ -162,12 +162,14 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
   followBtn.addEventListener('click', toggleFollow);
   panel.querySelector('.insp-close').addEventListener('click', () => clear());
 
-  // Esc exits follow (keeps the selection); clicking empty ground / × / a new
-  // click deselects (see pickAt + buildtools' select-mode hook)
+  // Esc exits follow first (keeps the selection); a second Esc closes the
+  // panel. Clicking empty ground / × / a new click also deselects (see pickAt
+  // + buildtools' select-mode hook).
   const keyTarget = typeof window !== 'undefined' ? window : domElement;
   keyTarget.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (following) unfollow();
+    else if (sel) clear();
   });
 
   const fmtTime = (s) => {

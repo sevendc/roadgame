@@ -25,6 +25,7 @@
 
 import * as THREE from 'three';
 import { CELL, dist, arcPoints, projectPointPath, segSegIntersect } from '../core/math2d.js';
+import { cellRect, parseCell } from '../core/districts.js';
 import { validatePath, addSegment, removeSegment, splitSegment, resolveConnection, nearMissExtend, commitPath } from '../core/roadgraph.js';
 import { isWater, height, groundHeight } from '../core/terrain.js';
 import { charge, refund } from '../core/economy.js';
@@ -40,13 +41,32 @@ import { ribbonGeometry, ROUGH_AMP } from '../render/citymesh.js';
 export function validateAll(net, pts, type, buildings, districtRects) {
   const v = validatePath(net, pts, type);
   if (!v.ok) return v;
+  // districtRects may be derived district rects (cell bbox + 10 m street pad,
+  // legacy callers/tests) OR live district objects with a `cells` set.
+  // For multi-cell districts the bbox can include UNOWNED cells (L-shapes) —
+  // build validation must only forbid the owned cells, otherwise the empty
+  // land between arms of a grown district blocks roads to its inner streets.
+  const bannedRects = [];
+  for (const d of districtRects) {
+    if (d?.cells) {
+      for (const key of d.cells) {
+        const { i, j } = parseCell(key);
+        const c = cellRect(i, j);
+        // 6 m inside each owned cell edge stays buildable (ring street +
+        // apron); deeper inside is off-limits
+        bannedRects.push({ minX: c.minX + 6, minZ: c.minZ + 6, maxX: c.maxX - 6, maxZ: c.maxZ - 6 });
+      }
+    } else if (d) {
+      // legacy rect form: 16 m inset = 6 m inside the cell once the 10 m
+      // street pad is accounted for
+      bannedRects.push({ minX: d.minX + 16, minZ: d.minZ + 16, maxX: d.maxX - 16, maxZ: d.maxZ - 16 });
+    }
+  }
   for (const p of pts) {
     if (isWater(p.x, p.z)) return { ok: false, reason: 'Cannot build on water' };
     if (height(p.x, p.z) > 9) return { ok: false, reason: 'Slope too steep to build here' };
-    for (const r of districtRects) {
-      // 16 m band inside each district edge stays buildable (anchors live there);
-      // deeper inside is off-limits
-      if (p.x > r.minX + 16 && p.x < r.maxX - 16 && p.z > r.minZ + 16 && p.z < r.maxZ - 16) {
+    for (const r of bannedRects) {
+      if (p.x > r.minX && p.x < r.maxX && p.z > r.minZ && p.z < r.maxZ) {
         return { ok: false, reason: "Can't build inside districts" };
       }
     }
@@ -616,15 +636,23 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     if (dragging) lastValid = ev;
   }
 
-  // keyboard: Esc ends the chain, Backspace undoes the last chained segment
+  // keyboard: Esc ends the chain (or leaves build mode when no chain is
+  // active), Backspace undoes the last chained segment
   const keyTarget = (typeof window !== 'undefined' && typeof window.addEventListener === 'function')
     ? window : domElement;
   keyTarget.addEventListener('keydown', (e) => {
-    if (!chain) return;
     if (e.key === 'Escape') {
       e.preventDefault?.();
-      endChain();
-    } else if (e.key === 'Backspace' || e.key === 'z' || e.key === 'Z') {
+      if (dragging || pending) { cancelBuild(); return; }
+      if (chain) { endChain(); return; }
+      if (hud.tool !== 'select' && hud.tool !== 'bulldoze') {
+        clearPreview();
+        hud.setTool?.('select');
+      }
+      return;
+    }
+    if (!chain) return;
+    if (e.key === 'Backspace' || e.key === 'z' || e.key === 'Z') {
       e.preventDefault?.();
       chainUndo();
     }

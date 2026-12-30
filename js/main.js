@@ -269,7 +269,9 @@ const zoneTip = createZoneTip({
 const state = {
   net,
   buildings: () => buildings.spots,
-  districtRects: () => districts.rects(),
+  // live district objects (cells + rect) so validateAll can exclude unowned
+  // bbox holes of L-shaped districts from the no-build band
+  districtRects: () => districts.list,
 };
 
   // network rebuild shared by the build tools and station placement

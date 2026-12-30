@@ -1,7 +1,7 @@
 // Headless test of the build tool pointer flow (real three.js math, fake DOM events).
 // Simulates: select Street tool → pointerdown → drag → pointerup → road committed.
 import * as THREE from 'three';
-import { createBuildTools } from '../js/ui/buildtools.js';
+import { createBuildTools, validateAll } from '../js/ui/buildtools.js';
 import { createNetwork, addSegment, nearMissExtend, commitPath } from '../js/core/roadgraph.js';
 import { createEconomy } from '../js/core/economy.js';
 
@@ -276,6 +276,36 @@ const wheelEv = () => ({ deltaY: -240, deltaMode: 0, preventDefault() {} });
   check('straight drag ignores the wheel', straightDrag.pts.length === 2);
 }
 dispatch('keydown', { key: 'Escape' });
+
+// --- district no-build band uses OWNED cells, not the bbox -----------------------
+// An L-shaped district's bounding box includes an unowned notch cell; roads
+// must still be buildable in that empty cell and up to the inner ring streets.
+{
+  const n3 = createNetwork();
+  const lShape = { cells: new Set(['0,0', '0,1', '-1,0']), rect: { minX: -30, minZ: -10, maxX: 70, maxZ: 90 } };
+  // unowned notch cell (-1,1): x[-20,20], z[40,80] → interior must be buildable
+  const notch = validateAll(n3, [{ x: -10, z: 50 }, { x: -10, z: 70 }], 'street', [], [lShape]);
+  check('road inside an unowned bbox hole is allowed', notch.ok);
+  // owned cell (0,0): x[20,60], z[0,40] → deep interior stays off-limits
+  const owned = validateAll(n3, [{ x: 30, z: 20 }, { x: 50, z: 20 }], 'street', [], [lShape]);
+  check('road inside an owned cell is still blocked',
+    !owned.ok && /inside districts/.test(owned.reason));
+  // legacy rect form still applies the 16 m inset
+  const legacy = validateAll(n3, [{ x: -10, z: 20 }, { x: 10, z: 20 }], 'street', [], [lShape.rect]);
+  check('legacy rect form still blocks the 16 m inset',
+    !legacy.ok && /inside districts/.test(legacy.reason));
+  const legacyOk = validateAll(n3, [{ x: -25, z: 20 }, { x: -15, z: 20 }], 'street', [], [lShape.rect]);
+  check('legacy rect form keeps the outer band buildable', legacyOk.ok);
+}
+
+// --- Esc with no active chain leaves construction mode ---------------------------
+{
+  let switchedTo = null;
+  hud.setTool = (t) => { switchedTo = t; hud.tool = t; };
+  hud.tool = 'street';
+  dispatch('keydown', { key: 'Escape' });
+  check('Esc with no chain switches the tool back to select', switchedTo === 'select');
+}
 
 if (failures) { console.error(`${failures} failure(s)`); process.exit(1); }
 console.log('\nBuild tool flow tests passed.');

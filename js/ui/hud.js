@@ -60,7 +60,11 @@ export function createHUD(onToolChange, onSpeedChange) {
   toolbar.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-tool]');
     if (!btn) return;
-    setTool(btn.dataset.tool);
+    const t = btn.dataset.tool;
+    // clicking the active construction tool again turns construction off
+    // (same as Select) — a quick way out without hunting for Select
+    if (t === tool && t !== 'select' && t !== 'bulldoze') setTool('select');
+    else setTool(t);
   });
 
   function setTool(t) {

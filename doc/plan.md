@@ -101,6 +101,37 @@ were already fixed** in PRs #5/#6 (commits `317212e`, `229fb3d`, `956e273`)
 - [x] 13 · Mountain cones replaced with irregular multi-peak meshes +
       procedural sky dome (`229fb3d`, `956e273`).
 
+## Tester feedback (reported 2026-12-30)
+
+- **Fixed: cars “couldn’t turn right” / U-turns circling the intersection.**
+  Lane-to-lane connectors previously ran from the lane endpoint at the node
+  CENTER, so a right turn connected the wrong corners of the box and curved
+  ~250° around the junction; straight-through movements (same endpoint) curled
+  forward/back on themselves. Edges now carry `padTo`/`padFrom` (intersection
+  half-extent along the arm, from the existing pad computation); transitions
+  begin at the intersection boundary and connectors span boundary →
+  boundary. Straight = straight line, left = quarter arc, right = tight quarter
+  arc around the near corner. `test/turns.test.mjs` asserts connector geometry
+  and monotonic straight/right-turn trajectories; stress + traffic diagnostics
+  stay clean.
+- **Fixed: “sometimes you cannot draw a road to a district — the district
+  border blocks it.”** The no-build band was tested against each district’s
+  bounding `rect`; for a grown L-shaped district that bbox includes UNOWNED
+  cells, so empty land inside the bbox (and its inner ring streets) read as
+  “inside districts”. `validateAll` now accepts live district objects and
+  tests only their owned cells (legacy rect inputs keep the 16 m inset);
+  `main.js` passes `districts.list`. `test/buildtool.test.mjs` covers the
+  bbox hole vs owned cell.
+- **Fixed: easier way out of construction mode.** Clicking the active road
+  tool again returns to Select; Esc with no active chain (and no drag pending)
+  also returns to Select. Backspace/chain Undo unchanged.
+- **Deferred (feature work):**
+  - Building click list / disable construction when selecting a building, and
+    showing building “areas of effect” — the building inspector (M6) does not
+    exist yet; needs a design for building stats/influence radii.
+  - Converting locked district roads to one-way — there is no road-upgrade
+    flow yet (M3); the one-way first slice covers newly drawn roads only.
+
 ## Implementation status
 
 - **M0 done** — index.html + three.js scene, orbit camera, grid ground, test map

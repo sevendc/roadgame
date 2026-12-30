@@ -359,27 +359,21 @@ export function buildGraph(net) {
   const nodes = new Map();
   const edges = new Map();
 
-  // Stop-line offset for an edge ending at `toKey`: the junction pad (bare
-  // asphalt square) reaches `halfWidth(otherArm) / |sin θ|` along this arm for
-  // every crossing arm (same geometry as the paint trim in citymesh.js). The
-  // stop line sits just beyond that so a car held at the line — center ~1 m
-  // short of it — keeps its whole body outside the box instead of standing in
-  // the middle of the intersection. Collinear continuations don't bound the
-  // pad along this axis and are skipped. Edges without crossing arms (T/C/Y
-  // corner nodes, uncontrolled) fall back to the legacy 3 m offset. Clamped to
-  // a third of the arm so short arms between close junctions keep a usable
-  // stop line.
-  function stopOffsetAtNode(net, seg, toKey, armLen) {
-    const node = net.nodes.get(toKey);
-    const end = net.nodes.get(toKey === seg.a ? seg.b : seg.a);
-    if (!node || !end) return 3;
+  // Junction pad extent along this arm: how far the bare-asphalt intersection
+  // reaches from the node center toward this edge, from every crossing arm
+  // (`halfWidth(otherArm) / |sin θ|` — same geometry as the paint trim in
+  // citymesh.js). Collinear continuations don't bound the pad and are skipped.
+  function padExtentAtNode(net, seg, atKey) {
+    const node = net.nodes.get(atKey);
+    const end = net.nodes.get(atKey === seg.a ? seg.b : seg.a);
+    if (!node || !end) return 0;
     const mx = end.x - node.x, mz = end.z - node.z;
     const ml = Math.hypot(mx, mz) || 1;
     let ext = 0;
     for (const sid of node.segs) {
       if (sid === seg.id) continue;
       const s2 = net.segments.get(sid);
-      const otherKey = s2.a === toKey ? s2.b : s2.a;
+      const otherKey = s2.a === atKey ? s2.b : s2.a;
       const op = net.nodes.get(otherKey);
       if (!op) continue;
       const dx = op.x - node.x, dz = op.z - node.z;
@@ -389,6 +383,16 @@ export function buildGraph(net) {
       const hw = roadWidth(ROAD_TYPES[s2.type]) / 2;
       ext = Math.max(ext, Math.min(hw / cross, 60));
     }
+    return ext;
+  }
+
+  // Stop-line offset for an edge ending at `toKey`: just beyond the junction
+  // pad so a car held at the line keeps its whole body outside the box.
+  // Edges without crossing arms fall back to the legacy 3 m offset. Clamped to
+  // a third of the arm so short arms between close junctions keep a usable
+  // stop line.
+  function stopOffsetAtNode(net, seg, toKey, armLen) {
+    const ext = padExtentAtNode(net, seg, toKey);
     if (ext <= 0) return 3;
     return Math.min(ext + 2, armLen * 0.35);
   }
@@ -424,6 +428,8 @@ export function buildGraph(net) {
       }
       const toKey = dir === 0 ? seg.b : seg.a;
       const fromKey = dir === 0 ? seg.a : seg.b;
+      const padTo = padExtentAtNode(net, seg, toKey);
+      const padFrom = padExtentAtNode(net, seg, fromKey);
       const edge = {
         id: `${seg.id}#${dir}`,
         segId: seg.id, dir, type: seg.type, speed: def.speed, length: len,
@@ -435,6 +441,12 @@ export function buildGraph(net) {
         // junction-clear check used the reverse twin's stopOff for this; a
         // one-way road has no reverse twin, so carry it explicitly)
         stopOffFrom: stopOffsetAtNode(net, seg, fromKey, len),
+        // intersection half-extents along this edge at its TO / FROM node:
+        // lane-to-lane connectors start/end at the intersection boundary
+        // (not at the node center inside the box), so turns curve around the
+        // correct corner instead of looping through the middle
+        padTo: Math.min(padTo, len * 0.35),
+        padFrom: Math.min(padFrom, len * 0.35),
       };
       edges.set(edge.id, edge);
       gnode(edge.from).out.push(edge.id);

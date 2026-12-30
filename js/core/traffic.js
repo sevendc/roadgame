@@ -224,30 +224,43 @@ function landingBlocked(fleet, edgeId, laneIdx, s, carLen) {
 
 // Attempt to move a car from the end of its lane into the connector toward the
 // next route edge. Returns 'arrive' | 'blocked' | 'wait' | 'ok'.
-function tryTransition(fleet, graph, car, lane) {
+function tryTransition(fleet, graph, car, lane, endS = lane.length) {
   const nextIdx = car.edgeIdx + 1;
   if (nextIdx >= car.route.length) return 'arrive';
   const nextEdge = graph.edges.get(car.route[nextIdx]);
   if (!nextEdge) return 'blocked';
   const nextLaneIdx = pickLane(fleet, nextEdge);
-  const landS = car.s - lane.length;
+  const overshoot = car.s - endS;
+  const landS = overshoot + (nextEdge.padFrom ?? 0);
   if (landingBlocked(fleet, nextEdge.id, nextLaneIdx, landS, car.veh.length)) {
-    car.s = lane.length; // hold just before the node
+    car.s = endS; // hold just before the junction box
     car.v = 0;
     return 'wait';
   }
   // don't enter the box if the exit edge can't absorb us
   if (!exitSpaceOk(fleet, graph, nextEdge.id, car.veh.length)) {
-    car.s = lane.length;
+    car.s = endS;
     car.v = 0;
     return 'wait';
   }
   const conn = getConn(graph, car.edgeId, car.laneIdx, car.route[nextIdx], nextLaneIdx);
   if (!conn) return 'blocked';
+  // straight-through continuation at a degree-2 node: connector has no
+  // length, hop directly onto the next edge at the matching position
+  if (conn.length < 1e-3) {
+    car.mode = 'lane';
+    car.edgeId = nextEdge.id;
+    car.edgeIdx = nextIdx;
+    car.laneIdx = nextLaneIdx;
+    car.s = Math.max(0, landS);
+    car.conn = null;
+    car.landedT = fleet.simT;
+    return 'ok';
+  }
   car.mode = 'conn';
-  car.s = landS;
+  car.s = overshoot;
   car.conn = conn;
-  car.nextEdgeId = car.route[nextIdx];
+  car.nextEdgeId = nextEdge.id;
   car.nextLaneIdx = nextLaneIdx;
   return 'ok';
 }
@@ -261,22 +274,38 @@ export function getConn(graph, fromEdgeId, fromLane, toEdgeId, toLane) {
   const eA = graph.edges.get(fromEdgeId);
   const eB = graph.edges.get(toEdgeId);
   if (!eA || !eB) return null;
-  const pa = eA.lanes[fromLane].pts.at(-1);
-  const pb = eB.lanes[toLane].pts[0];
-  const endT = endTangent(eA.lanes[fromLane].pts);
-  const startT = startTangent(eB.lanes[toLane].pts);
+  const laneA = eA.lanes[fromLane], laneB = eB.lanes[toLane];
+  if (!laneA || !laneB) return null;
+  // start/end at the intersection boundary (pad extent), not at the node center
+  // inside the box: this makes right/left turns curve around the proper
+  // corner and straight-through movements cross the box straight instead of
+  // looping back on themselves
+  const sA = Math.max(0, laneA.length - (eA.padTo ?? 0));
+  const sB = Math.min(laneB.length, eB.padFrom ?? 0);
+  const ra = samplePath(laneA.pts, laneA.cum, sA);
+  const rb = samplePath(laneB.pts, laneB.cum, sB);
+  const pa = { x: ra.x, z: ra.z };
+  const pb = { x: rb.x, z: rb.z };
+  const endT = { tx: ra.tx, tz: ra.tz };
+  const startT = { tx: rb.tx, tz: rb.tz };
   const d = Math.hypot(pb.x - pa.x, pb.z - pa.z);
-  const k = clamp(d * 0.6, 1.5, 14);
-  const c1 = { x: pa.x + endT.tx * k, z: pa.z + endT.tz * k };
-  const c2 = { x: pb.x - startT.tx * k, z: pb.z - startT.tz * k };
   const pts = [];
-  const STEPS = 8;
-  for (let i = 0; i <= STEPS; i++) {
-    const t = i / STEPS, it = 1 - t;
-    pts.push({
-      x: it * it * it * pa.x + 3 * it * it * t * c1.x + 3 * it * t * t * c2.x + t * t * t * pb.x,
-      z: it * it * it * pa.z + 3 * it * it * t * c1.z + 3 * it * t * t * c2.z + t * t * t * pb.z,
-    });
+  if (d < 1e-3) {
+    // coincident endpoints (continuation through a degree-2 node): a tiny
+    // straight stub in the travel direction keeps samplePath's tangent valid
+    pts.push({ x: pa.x, z: pa.z }, { x: pa.x + endT.tx * 0.01, z: pa.z + endT.tz * 0.01 });
+  } else {
+    const k = clamp(d * 0.6, 1.5, 14);
+    const c1 = { x: pa.x + endT.tx * k, z: pa.z + endT.tz * k };
+    const c2 = { x: pb.x - startT.tx * k, z: pb.z - startT.tz * k };
+    const STEPS = 8;
+    for (let i = 0; i <= STEPS; i++) {
+      const t = i / STEPS, it = 1 - t;
+      pts.push({
+        x: it * it * it * pa.x + 3 * it * it * t * c1.x + 3 * it * t * t * c2.x + t * t * t * pb.x,
+        z: it * it * it * pa.z + 3 * it * it * t * c1.z + 3 * it * t * t * c2.z + t * t * t * pb.z,
+      });
+    }
   }
   const cum = [0];
   for (let i = 1; i < pts.length; i++) {
@@ -286,18 +315,6 @@ export function getConn(graph, fromEdgeId, fromLane, toEdgeId, toLane) {
   if (!graph.conns) graph.conns = new Map();
   graph.conns.set(key, conn);
   return conn;
-}
-
-function endTangent(pts) {
-  const n = pts.length;
-  const dx = pts[n - 1].x - pts[n - 2].x, dz = pts[n - 1].z - pts[n - 2].z;
-  const l = Math.hypot(dx, dz) || 1;
-  return { tx: dx / l, tz: dz / l };
-}
-function startTangent(pts) {
-  const dx = pts[1].x - pts[0].x, dz = pts[1].z - pts[0].z;
-  const l = Math.hypot(dx, dz) || 1;
-  return { tx: dx / l, tz: dz / l };
 }
 
 // --- leader search ------------------------------------------------------------
@@ -310,7 +327,7 @@ export function findLeader(fleet, car, graph) {
     const edge = graph.edges.get(car.edgeId);
     const lane = edge.lanes[car.laneIdx];
     seq.push({ obj: lane, startS: car.s });
-    gapBase = lane.length - car.s;
+    gapBase = Math.max(0, lane.length - (edge.padTo ?? 0) - car.s);
     for (let i = car.edgeIdx + 1; i < car.route.length && gapBase < SIM.LOOKAHEAD; i++) {
       const e2 = graph.edges.get(car.route[i]);
       if (!e2) break;
@@ -319,7 +336,7 @@ export function findLeader(fleet, car, graph) {
       // will actually land in (not just lane 0)
       const li = (i === car.edgeIdx + 1) ? pickLane(fleet, e2) : 0;
       const conn = getConn(graph, car.edgeId, car.laneIdx, car.route[i], li);
-      if (conn) { seq.push({ obj: conn, startS: null }); gapBase += conn.length; }
+      if (conn) { seq.push({ obj: conn, startS: null }); gapBase += conn.length - (e2.padFrom ?? 0); }
       const lane2 = e2.lanes[li];
       seq.push({ obj: lane2, startS: null });
       gapBase += lane2.length;
@@ -328,8 +345,8 @@ export function findLeader(fleet, car, graph) {
     }
   } else {
     seq.push({ obj: car.conn, startS: car.s });
-    gapBase = car.conn.length - car.s;
     const e2 = graph.edges.get(car.nextEdgeId);
+    gapBase = car.conn.length - car.s - (e2?.padFrom ?? 0);
     if (e2) seq.push({ obj: e2.lanes[car.nextLaneIdx], startS: null });
   }
 
@@ -562,9 +579,13 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
           releaseCrossing(car);
         }
       }
-      if (car.s > lane.length) {
-        const nextIdx = car.edgeIdx + 1;
-        if (nextIdx >= car.route.length) {
+      const nextIdx = car.edgeIdx + 1;
+      const hasNext = nextIdx < car.route.length;
+      // transition begins at the intersection boundary (pad extent), not at the
+      // node center: the connector spans the junction box
+      const endS = hasNext ? Math.max(0, lane.length - (edge.padTo ?? 0)) : lane.length;
+      if (car.s > endS) {
+        if (!hasNext) {
           // fuel-stop arrival (F2): the refuel service owns the parking +
           // slot timer; no fare, no resident re-roll
           if (car.fuelStop) { hooks.onFuelArrive?.(car, edge, lane); continue; }
@@ -578,14 +599,14 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
           parkCar(fleet, car, edge, lane);
           continue;
         }
-        const res = tryTransition(fleet, graph, car, lane);
+        const res = tryTransition(fleet, graph, car, lane, endS);
         if (res === 'blocked') { hooks.onBlocked?.(car); despawn(fleet, car, 'route-broken'); continue; }
-        // 'wait': hold at the lane end until the landing spot clears
+        // 'wait': hold at the junction box until the landing spot clears
       }
     } else {
       if (car.s > car.conn.length) {
         const nextEdge = graph.edges.get(car.nextEdgeId);
-        const landS = car.s - car.conn.length;
+        const landS = (car.s - car.conn.length) + (nextEdge?.padFrom ?? 0);
         if (!nextEdge) { despawn(fleet, car, 'landing-edge-vanished'); continue; }
         if (!nextEdge.lanes[car.nextLaneIdx]) car.nextLaneIdx = 0;
         if (landingBlocked(fleet, nextEdge.id, car.nextLaneIdx, landS, car.veh.length)) {
@@ -918,7 +939,7 @@ export function repairFleet(fleet, graph, net) {
         // gone. This used to teleport every conn car on every rebuild.
         const fromEdge = graph.edges.get(car.edgeId);
         const nextEdge = graph.edges.get(car.nextEdgeId);
-        const landS = car.s - (car.conn?.length ?? 0);
+        const landS = car.s - (car.conn?.length ?? 0) + (nextEdge?.padFrom ?? 0);
         if (nextEdge && landS >= 0 && Number.isFinite(landS)) {
           const li = Math.min(car.nextLaneIdx, nextEdge.lanes.length - 1);
           if (!nextEdge.lanes[li]) {
@@ -947,7 +968,7 @@ export function repairFleet(fleet, graph, net) {
           }
         } else if (fromEdge && fromEdge.lanes[car.laneIdx]) {
           car.mode = 'lane';
-          car.s = fromEdge.lanes[car.laneIdx].length + 0.01;
+          car.s = Math.max(0.01, fromEdge.lanes[car.laneIdx].length - (fromEdge.padTo ?? 0) + 0.01);
           car.conn = null;
           car.nextEdgeId = null;
           const alt = car.destNode

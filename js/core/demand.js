@@ -208,7 +208,7 @@ function parkedPhase(dem, net, graph, fleet) {
     const options = dem.routes.filter((r) => r.from === car.destDistrict);
     let placed = false;
     for (let attempt = 0; attempt < 4 && options.length; attempt++) {
-      const r = weightedPick(options);
+      const r = pickWeighted(options);
       const toKeys = net.anchors.get(r.to);
       if (!toKeys?.length) continue;
       const toKey = toKeys[(Math.random() * toKeys.length) | 0];
@@ -286,7 +286,7 @@ function pullOut(fleet, graph, car, toKey, opts) {
   return true;
 }
 
-function weightedPick(options) {
+function pickWeighted(options) {
   let total = 0;
   for (const r of options) total += r.rate;
   let x = Math.random() * total;

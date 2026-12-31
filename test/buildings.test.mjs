@@ -12,7 +12,7 @@ import { createFleet } from '../js/core/traffic.js';
 import { createDemand } from '../js/core/demand.js';
 import { createGrowth, growthTick, MAX_CELLS } from '../js/core/growth.js';
 import { mulberry32 } from '../js/core/math2d.js';
-import { layoutDistrictBuildings, segHitsRect } from '../js/render/buildingLayout.js';
+import { layoutDistrictBuildings, segHitsBox } from '../js/render/buildingLayout.js';
 import { ROAD_TYPES, roadWidth } from '../js/data/roads.js';
 
 let failures = 0;
@@ -66,7 +66,7 @@ const cellCount = (buildings, i, j) =>
     for (const seg of net.segments.values()) {
       const half = roadWidth(ROAD_TYPES[seg.type]) / 2 + 0.4;
       for (let k = 0; k < seg.pts.length - 1; k++) {
-        if (segHitsRect(seg.pts[k], seg.pts[k + 1], b.x, b.z, b.ex + half, b.ez + half)) return true;
+        if (segHitsBox(seg.pts[k], seg.pts[k + 1], b.x, b.z, b.ex + half, b.ez + half)) return true;
       }
     }
     return false;

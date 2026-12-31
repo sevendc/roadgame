@@ -17,6 +17,8 @@ const HINTS = {
   lot: 'Click a valid spot beside a road to place the lot · Right-click: cancel · Esc: exit',
 };
 
+import { assetURL } from '../core/assets.js';
+
 export function createHUD(onToolChange, onSpeedChange) {
   const root = document.getElementById('hud');
 
@@ -24,7 +26,7 @@ export function createHUD(onToolChange, onSpeedChange) {
   // truth; the HTML carries the same fallback text for a no-fetch/first paint
   const versionEl = document.getElementById('version');
   if (versionEl) {
-    fetch(new URL('../../package.json', import.meta.url))
+    fetch(assetURL('package.json'))
       .then((r) => (r.ok ? r.json() : null))
       .then((pkg) => { if (pkg?.version) versionEl.textContent = `v${pkg.version}`; })
       .catch(() => { /* keep the HTML fallback */ });

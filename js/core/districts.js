@@ -21,7 +21,7 @@
 import { mulberry32 } from './math2d.js';
 import { isWater, height } from './terrain.js';
 
-export const CELL = 40;
+export const BLOCK = 40;
 
 export function cellKey(i, j) {
   return `${i},${j}`;
@@ -36,16 +36,16 @@ export function parseCell(key) {
 // (the streets a growing district builds along them).
 export function cellRect(i, j) {
   return {
-    minX: 20 + CELL * i,
-    minZ: CELL * j,
-    maxX: 60 + CELL * i,
-    maxZ: CELL + CELL * j,
+    minX: 20 + BLOCK * i,
+    minZ: BLOCK * j,
+    maxX: 60 + BLOCK * i,
+    maxZ: BLOCK + BLOCK * j,
   };
 }
 
 // Which lattice cell a world point falls into.
 export function cellAt(x, z) {
-  return { i: Math.floor((x - 20) / CELL), j: Math.floor(z / CELL) };
+  return { i: Math.floor((x - 20) / BLOCK), j: Math.floor(z / BLOCK) };
 }
 
 // Bounding box of a set of cells, grown by `pad` metres on every side.

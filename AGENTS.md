@@ -9,6 +9,7 @@ npm test               # Node tests: node test/smoke.mjs && node test/curve.test
 node test/stress.mjs   # 20 sim-minutes of load testing — slow, run only when touching sim/perf code
 npm run test:browser   # headless Chromium E2E (playwright); spins up its own static server on an ephemeral port
 npx serve .            # dev server — ES modules need http://, opening index.html via file:// fails
+                       #   double-click play: node scripts/export-standalone.mjs → roadgame-standalone.html (doc/standalone.md)
 ```
 
 - `npm test` needs `npm install` first — `three` is a real dependency and

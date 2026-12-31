@@ -334,6 +334,48 @@ body.building #buildbar { display: flex; }
 }
 #sharemodal button.muted { background: transparent; border-color: var(--border-strong); color: var(--muted); }
 
+/* --- properties dialog (⚙ settings) ------------------------------------------ */
+#propdialog {
+  position: fixed; inset: 0; z-index: var(--z-modal);
+  background: rgba(8, 12, 16, 0.6);
+  display: flex; align-items: center; justify-content: center;
+}
+#propdialog .propbox {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 14px 18px; width: 300px;
+  display: flex; flex-direction: column; gap: 8px;
+  color: #cdd6dd; font-size: 13px;
+}
+#propdialog .prop-title { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+#propdialog .prop-title button {
+  background: transparent; border: 1px solid var(--border); color: var(--muted);
+  border-radius: var(--radius-sm); padding: 2px 8px; cursor: pointer; font-size: 11px;
+}
+#propdialog .prop-title button:hover { color: #fff; }
+#propdialog .prop-section {
+  font-size: 10px; letter-spacing: 1.5px; color: var(--muted);
+  border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-top: 2px;
+}
+#propdialog .prop-row { display: flex; align-items: center; gap: 10px; }
+#propdialog .prop-row span { width: 52px; color: #9aa7b1; }
+#propdialog .prop-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+#propdialog .prop-row b { width: 44px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+#propdialog .prop-note { font-size: 10px; color: var(--muted); margin-top: 2px; }
+#propdialog .prop-now { font-size: 12px; color: #9fd0ff; font-weight: 600; }
+#propdialog .prop-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+#propdialog .prop-chips .chip {
+  background: rgba(8, 12, 16, 0.6); border: 1px solid var(--border); color: #cdd6dd;
+  border-radius: 10px; padding: 3px 10px; cursor: pointer; font-size: 11px;
+  -webkit-tap-highlight-color: transparent; user-select: none;
+}
+#propdialog .prop-chips .chip:hover { border-color: var(--accent); color: #fff; }
+#propdialog .prop-chips .chip.active {
+  background: var(--accent-bg); border-color: var(--accent); color: #fff; font-weight: 600;
+}
+#settingsbtn.active { border-color: var(--accent); }
+
 /* --- district hover tooltip ------------------------------------------------- */
 #zonetip {
   position: absolute; z-index: var(--z-world);

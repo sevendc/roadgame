@@ -5,8 +5,14 @@
 > no audio at all today — this plan includes the audio engine it will need, and
 > a background-music pipeline that rides the existing ComfyUI art pipeline.
 
-Status: **planned — S1 not started** · Created 2026-12-27. Decisions below were
-confirmed with the project owner; revisit only if play-testing disagrees.
+Status: **S2 partial — audio engine + ⚙ dialog (audio-only) shipped** ·
+Created 2026-12-27, updated 2026-12-31. Decisions below were confirmed with the
+project owner; revisit only if play-testing disagrees. `js/core/settings.js`
++ `js/ui/audio.js` + `js/ui/properties.js` are in place (audio bus volumes,
+live-apply, localStorage; music default low); the GRAPHICS section of the
+dialog and its renderer wiring (S1) and the SFX event hooks (rest of S2) are
+next. Music assets: see [music.md](music.md) (4 tracks finalized, playlist
+`assets/music/playlist.json`).
 Music generation depends on a **local ComfyUI server being available** — the
 plan degrades gracefully when it isn't (§6).
 
@@ -168,16 +174,21 @@ contract exactly.
       zero console errors; settings survive a reload
 
 ### S2 — Audio engine + SFX
-- [ ] `js/ui/audio.js`: context on first gesture, buses, volume binding
+- [x] `js/ui/audio.js`: context on first gesture, buses, volume binding
+- [x] `js/core/settings.js` + ⚙ dialog with the three volume sliders
+      (audio-only — GRAPHICS section still pending, S1)
 - [ ] First SFX set (build commit, bulldoze, toast, arrival chime) with
-      per-event rate caps
+      per-event rate caps *(assets synthesized by `scripts/gen-sfx.mjs`, in
+      review; hook wiring into main.js events not started)*
 - [ ] Browser E2E: SFX fire on actions, volumes audible/distinct, no errors
       when the context is blocked (headless CI)
 
 ### S3 — Background music (pipeline-dependent)
-- [ ] `scripts/gen-music.mjs` + exported ComfyUI music workflow + manifest
-- [ ] 2–3 seamless loops encoded into `assets/music/`; seam check by ear
-- [ ] Playlist logic in `audio.js` (random pick v1, clock crossfade v2);
+- [x] `scripts/gen-music.mjs` + exported ComfyUI music workflow + manifest
+      (`art/workflows/acestep15-music.json`, ACE-Step 1.5; see [music.md](music.md))
+- [x] 4 seamless loops encoded into `assets/music/` + `playlist.json`
+      (seam check passed by ear; 4 more candidates in review)
+- [x] Playlist logic in `audio.js` (random pick v1, clock crossfade v2);
       engine verified silent-and-correct with no music files present
 
 ## 9. Risks / open questions

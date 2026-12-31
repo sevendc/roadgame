@@ -26,6 +26,9 @@ import { createDemand, demandTick, seedResidents, refreshDemand } from './core/d
 import { createService, serviceTick, serviceFuelArrive, serviceTowArrive, stationHolders, placeStation, placeDepot, removeStation, stationAt, canPlaceStation, STATION_COST, DEPOT_COST } from './core/service.js';
 import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime, charge, refund } from './core/economy.js';
 import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.js';
+import { createSettings } from './core/settings.js';
+import { createAudio } from './ui/audio.js';
+import { createPropertiesDialog } from './ui/properties.js';
 
 // --- renderer / scene -------------------------------------------------------
 const app = document.getElementById('app');
@@ -60,7 +63,7 @@ const map = TEST_MAP;
 // same payload so a buggy session can be reproduced exactly. Precedence:
 // #s= link > localStorage > fresh city. An explicit ?seed=N pins a fresh
 // random layout instead (used by tests / reproducible layouts).
-const SAVE_KEY = 'roadgame.save.v1';
+const AUTOSAVE_KEY = 'roadgame.save.v1';
 const urlSeed = Number(new URLSearchParams(location.search).get('seed')) || 0;
 const sharedHash = location.hash.startsWith('#s=') ? decodeURIComponent(location.hash.slice(3)) : null;
 let bootSave = null;
@@ -68,7 +71,7 @@ if (sharedHash) {
   try { bootSave = await decodeSave(sharedHash); }
   catch (e) { console.warn('shared state link is invalid — starting fresh', e); }
 } else if (!urlSeed) {
-  try { bootSave = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); }
+  try { bootSave = JSON.parse(localStorage.getItem(AUTOSAVE_KEY) || 'null'); }
   catch { bootSave = null; }
 }
 const seed = (urlSeed || bootSave?.seed || ((Date.now() * 2654435761) >>> 0)) >>> 0;
@@ -148,12 +151,12 @@ composer.addPass(new SMAAPass(window.innerWidth * renderer.getPixelRatio(), wind
 function saveGame() {
   if (resetting) return null; // reset in flight — don't re-write the save we just cleared
   const data = captureGame({ seed, districts, net, econ, fleet, dem, service });
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); }
+  try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(data)); }
   catch (e) { console.warn('autosave failed (storage quota?)', e); }
   return data;
 }
 function clearSave() {
-  localStorage.removeItem(SAVE_KEY);
+  localStorage.removeItem(AUTOSAVE_KEY);
   hud.toast('Saved session cleared — a fresh city starts on reload', false);
 }
 async function saveLink() {
@@ -212,6 +215,15 @@ function setTimeScale(s) {
   hud.setSpeed(s);
 }
 
+// --- settings + audio (settings.md S2 partial) ---------------------------------
+// Audio context starts on the first user gesture (browser autoplay policy);
+// music is a looping random track from assets/music/playlist.json at a LOW
+// default volume (master 70 % × music 40 %), adjustable live in the ⚙ dialog.
+const settings = createSettings();
+const audio = createAudio(settings);
+audio.arm();
+createPropertiesDialog({ settings, audio });
+
 let build = null;
 let inspector = null;
 const hud = createHUD((tool) => {
@@ -230,7 +242,7 @@ const hud = createHUD((tool) => {
 let resetting = false;
 hud.setResetAction(() => {
   resetting = true;
-  try { localStorage.removeItem(SAVE_KEY); } catch { /* storage unavailable */ }
+  try { localStorage.removeItem(AUTOSAVE_KEY); } catch { /* storage unavailable */ }
   location.href = location.origin + location.pathname; // drops ?seed= and #s=
 });
 // Space toggles pause/play (the camera's keyboard set doesn't use it)
@@ -374,6 +386,8 @@ window.__game = {
   cityFx,
   aoPass, // screen-space AO; tune via e.g. __game.aoPass.configuration.intensity
   composer,
+  settings, // user preferences store (settings.md); audio bus volumes live-apply
+  audio,
   THREE,
   build,
   get timeScale() { return timeScale; },

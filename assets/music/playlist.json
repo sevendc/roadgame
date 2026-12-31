@@ -1,0 +1,42 @@
+[
+  {
+    "id": "music-morning",
+    "title": "Morning Calm",
+    "file": "assets/music/morning.ogg"
+  },
+  {
+    "id": "music-midday",
+    "title": "Midday Bustle",
+    "file": "assets/music/midday.ogg"
+  },
+  {
+    "id": "music-evening",
+    "title": "Evening Dusk",
+    "file": "assets/music/evening.ogg"
+  },
+  {
+    "id": "music-choir-dawn",
+    "title": "Choir Dawn",
+    "file": "assets/music/choir-dawn.ogg"
+  },
+  {
+    "id": "music-choir-dusk",
+    "title": "Choir Dusk",
+    "file": "assets/music/choir-dusk.ogg"
+  },
+  {
+    "id": "music-breeze",
+    "title": "Breeze",
+    "file": "assets/music/breeze.ogg"
+  },
+  {
+    "id": "music-nightfall",
+    "title": "Nightfall",
+    "file": "assets/music/nightfall.ogg"
+  },
+  {
+    "id": "music-menu",
+    "title": "Settle In",
+    "file": "assets/music/menu.ogg"
+  }
+]

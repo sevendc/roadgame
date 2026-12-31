@@ -49,7 +49,7 @@ function hitsRoad(net, x, z, ex, ez) {
   for (const seg of net.segments.values()) {
     const half = roadWidth(ROAD_TYPES[seg.type]) / 2 + 0.4;
     for (let k = 0; k < seg.pts.length - 1; k++) {
-      if (segHitsRect(seg.pts[k], seg.pts[k + 1], x, z, ex + half, ez + half)) return true;
+      if (segHitsBox(seg.pts[k], seg.pts[k + 1], x, z, ex + half, ez + half)) return true;
     }
   }
   return false;
@@ -109,7 +109,7 @@ export function layoutDistrictBuildings(districts, net) {
 
 // Segment vs axis-aligned rectangle intersection (Liang–Barsky slab clip).
 // Rect is centered at (cx, cz) with half extents (hx, hz).
-export function segHitsRect(a, b, cx, cz, hx, hz) {
+export function segHitsBox(a, b, cx, cz, hx, hz) {
   const dx = b.x - a.x, dz = b.z - a.z;
   let t0 = 0, t1 = 1;
   const edges = [

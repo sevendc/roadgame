@@ -3,7 +3,7 @@
 // expansion. Run: node test/districts.test.mjs
 
 import {
-  CELL, cellKey, parseCell, cellRect, cellAt, rectFromCells, cellFits, createDistricts, MIN_SEED_DIST,
+  BLOCK, cellKey, parseCell, cellRect, cellAt, rectFromCells, cellFits, createDistricts, MIN_SEED_DIST,
 } from '../js/core/districts.js';
 import { createDemand, resolveRoutes } from '../js/core/demand.js';
 import { mulberry32 } from '../js/core/math2d.js';
@@ -23,7 +23,7 @@ function check(name, cond) {
   check('cellAt on lattice lines belongs to the cell starting there', cellAt(20, 0).i === 0 && cellAt(20, 0).j === 0);
   check('cellAt negative coords', cellAt(-110, -130).i === -4 && cellAt(-110, -130).j === -4);
   check('cellKey/parseCell roundtrip', parseCell(cellKey(-3, 7)).i === -3 && parseCell(cellKey(-3, 7)).j === 7);
-  check('CELL is 40 m (4 build-cells of 10 m)', CELL === 40);
+  check('BLOCK is 40 m (4 build-cells of 10 m)', BLOCK === 40);
 
   // a 2x2 district of cells between its streets
   const keys = [cellKey(0, 0), cellKey(1, 0), cellKey(0, 1), cellKey(1, 1)];

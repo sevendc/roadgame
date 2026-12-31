@@ -22,7 +22,7 @@
 
 import { mulberry32 } from '../core/math2d.js';
 
-const pick = (arr, rng) => arr[(rng() * arr.length) | 0];
+const pickOne = (arr, rng) => arr[(rng() * arr.length) | 0];
 
 // --- palettes ------------------------------------------------------------------
 
@@ -40,7 +40,7 @@ const CHIMNEY = 0x8f6f58;
 
 // --- part helpers ----------------------------------------------------------------
 
-function P(kind, mat, pos, size, opts = {}) {
+function part(kind, mat, pos, size, opts = {}) {
   return { kind, mat, pos, size, rot: opts.rot ?? 0, color: opts.color ?? null };
 }
 
@@ -50,8 +50,8 @@ function P(kind, mat, pos, size, opts = {}) {
 // o.y: window center height; o.d: distance from house center to the wall plane
 // along the face normal; o.lit / o.shutters: booleans.
 function addWindow(parts, o) {
-  const frame = P('box', 'trim', null, null, { color: o.frame ?? null });
-  const glass = P('box', o.lit ? 'lit' : 'glass', null, null);
+  const frame = part('box', 'trim', null, null, { color: o.frame ?? null });
+  const glass = part('box', o.lit ? 'lit' : 'glass', null, null);
   const dz = o.face[1] === 'z';
   const coord = (proud) => (o.face[0] === '+' ? o.d + proud : -(o.d + proud));
   frame.pos = dz ? [o.u, o.y, coord(0.055)] : [coord(0.055), o.y, o.u];
@@ -62,7 +62,7 @@ function addWindow(parts, o) {
   if (o.shutters) {
     for (const s of [-1, 1]) {
       const u = o.u + s * (o.w / 2 + 0.16);
-      parts.push(P('box', 'trim',
+      parts.push(part('box', 'trim',
         dz ? [u, o.y, coord(0.03)] : [coord(0.03), o.y, u],
         dz ? [0.14, o.h + 0.12, 0.05] : [0.05, o.h + 0.12, 0.14],
         { color: o.shutter ?? null }));
@@ -77,13 +77,13 @@ function addDoor(parts, o) {
   const h = o.h ?? 2.0;
   const dz = o.face[1] === 'z';
   const coord = (proud) => (o.face[0] === '+' ? o.d + proud : -(o.d + proud));
-  parts.push(P('box', 'door',
+  parts.push(part('box', 'door',
     dz ? [o.u, base + h / 2, coord(0.05)] : [coord(0.05), base + h / 2, o.u],
     dz ? [0.95, h, 0.1] : [0.1, h, 0.95],
     { color: o.color ?? null }));
   if (o.step !== false) {
     const c = coord(0.45);
-    parts.push(P('box', 'concrete',
+    parts.push(part('box', 'concrete',
       dz ? [o.u, 0.09, c] : [c, 0.09, o.u],
       dz ? [1.4, 0.18, 0.9] : [0.9, 0.18, 1.4],
       { color: CONCRETE }));
@@ -93,26 +93,26 @@ function addDoor(parts, o) {
 // AC compressor: box body + fan shroud ring + dark hub, sitting at height o.y.
 function addACUnit(parts, o) {
   const s = o.s ?? 0.65;
-  parts.push(P('box', 'metal', [o.x, o.y + s * 0.35, o.z], [s, s * 0.7, s], { color: 0xc3cad0 }));
-  parts.push(P('cyl', 'metal', [o.x, o.y + s * 0.7 + 0.04, o.z], [s * 0.62, 0.08, s * 0.62], { color: 0x5f666c }));
-  parts.push(P('cyl', 'metal', [o.x, o.y + s * 0.7 + 0.06, o.z], [s * 0.42, 0.04, s * 0.42], { color: 0x22262b }));
+  parts.push(part('box', 'metal', [o.x, o.y + s * 0.35, o.z], [s, s * 0.7, s], { color: 0xc3cad0 }));
+  parts.push(part('cyl', 'metal', [o.x, o.y + s * 0.7 + 0.04, o.z], [s * 0.62, 0.08, s * 0.62], { color: 0x5f666c }));
+  parts.push(part('cyl', 'metal', [o.x, o.y + s * 0.7 + 0.06, o.z], [s * 0.42, 0.04, s * 0.42], { color: 0x22262b }));
 }
 
 // Parapet rim on a flat roof; o.top = height of the roof surface.
 function addParapet(parts, o) {
   const { w, l, top, color } = o;
   const t = 0.28, h = 0.5;
-  parts.push(P('box', 'trim', [0, top + h / 2, l / 2 - t / 2], [w, h, t], { color }));
-  parts.push(P('box', 'trim', [0, top + h / 2, -l / 2 + t / 2], [w, h, t], { color }));
-  parts.push(P('box', 'trim', [w / 2 - t / 2, top + h / 2, 0], [t, h, l - t * 2], { color }));
-  parts.push(P('box', 'trim', [-w / 2 + t / 2, top + h / 2, 0], [t, h, l - t * 2], { color }));
+  parts.push(part('box', 'trim', [0, top + h / 2, l / 2 - t / 2], [w, h, t], { color }));
+  parts.push(part('box', 'trim', [0, top + h / 2, -l / 2 + t / 2], [w, h, t], { color }));
+  parts.push(part('box', 'trim', [w / 2 - t / 2, top + h / 2, 0], [t, h, l - t * 2], { color }));
+  parts.push(part('box', 'trim', [-w / 2 + t / 2, top + h / 2, 0], [t, h, l - t * 2], { color }));
 }
 
 // Masonry chimney rising from inside the roof; clears the slope at (cx, cz).
 function addChimney(parts, o) {
   const top = o.top;
-  parts.push(P('box', 'wall', [o.x, top / 2, o.z], [0.55, top, 0.55], { color: CHIMNEY }));
-  parts.push(P('box', 'trim', [o.x, top + 0.07, o.z], [0.72, 0.15, 0.72], { color: 0x6f6259 }));
+  parts.push(part('box', 'wall', [o.x, top / 2, o.z], [0.55, top, 0.55], { color: CHIMNEY }));
+  parts.push(part('box', 'trim', [o.x, top + 0.07, o.z], [0.72, 0.15, 0.72], { color: 0x6f6259 }));
 }
 
 // --- house styles ------------------------------------------------------------------
@@ -123,31 +123,31 @@ export function createCottage(width, length, seed) {
   const rng = mulberry32(seed);
   const w = width, l = length;
   const h = 2.6 + rng() * 0.5;
-  const wall = pick(WALLS, rng), roofC = pick(ROOFS, rng), trim = pick(TRIMS, rng);
-  const doorC = pick(DOORS, rng), shutterC = pick(SHUTTERS, rng);
+  const wall = pickOne(WALLS, rng), roofC = pickOne(ROOFS, rng), trim = pickOne(TRIMS, rng);
+  const doorC = pickOne(DOORS, rng), shutterC = pickOne(SHUTTERS, rng);
   const parts = [];
   const litP = 0.22;
 
   // body + foundation slab
-  parts.push(P('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
-  parts.push(P('box', 'concrete', [0, 0.12, 0], [w + 0.25, 0.24, l + 0.25], { color: CONCRETE }));
+  parts.push(part('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
+  parts.push(part('box', 'concrete', [0, 0.12, 0], [w + 0.25, 0.24, l + 0.25], { color: CONCRETE }));
 
   // gable roof, ridge along z (the long axis)
   const peak = 1.3 + rng() * 0.7;
   const hw = (w + 0.65) / 2; // roof half-width incl. overhang
-  parts.push(P('gable', 'roof', [0, h + peak / 2, 0], [hw * 2, peak, l + 0.65], { color: roofC }));
+  parts.push(part('gable', 'roof', [0, h + peak / 2, 0], [hw * 2, peak, l + 0.65], { color: roofC }));
 
   // front porch (+z)
   const porchW = Math.min(w * 0.75, 3.4), porchD = 1.35, porchH = 0.38;
   const pz = l / 2 + porchD / 2 - 0.08;
-  parts.push(P('box', 'concrete', [0, porchH / 2, pz], [porchW, porchH, porchD], { color: 0xa39d92 }));
+  parts.push(part('box', 'concrete', [0, porchH / 2, pz], [porchW, porchH, porchD], { color: 0xa39d92 }));
   const postH = 2.0;
   for (const sx of [-1, 1]) {
-    parts.push(P('box', 'trim', [sx * (porchW / 2 - 0.09), porchH + postH / 2, pz + porchD / 2 - 0.14], [0.13, postH, 0.13], { color: trim }));
-    parts.push(P('box', 'trim', [sx * (porchW / 2 - 0.09), porchH + postH / 2, l / 2 + 0.1], [0.11, postH, 0.11], { color: trim }));
+    parts.push(part('box', 'trim', [sx * (porchW / 2 - 0.09), porchH + postH / 2, pz + porchD / 2 - 0.14], [0.13, postH, 0.13], { color: trim }));
+    parts.push(part('box', 'trim', [sx * (porchW / 2 - 0.09), porchH + postH / 2, l / 2 + 0.1], [0.11, postH, 0.11], { color: trim }));
   }
-  parts.push(P('gable', 'roof', [0, porchH + postH + 0.28, pz + 0.1], [porchW + 0.45, 0.55, porchD + 0.45], { color: roofC }));
-  parts.push(P('box', 'concrete', [0, porchH / 4, pz + porchD / 2 + 0.3], [1.35, porchH / 2, 0.6], { color: CONCRETE })); // step
+  parts.push(part('gable', 'roof', [0, porchH + postH + 0.28, pz + 0.1], [porchW + 0.45, 0.55, porchD + 0.45], { color: roofC }));
+  parts.push(part('box', 'concrete', [0, porchH / 4, pz + porchD / 2 + 0.3], [1.35, porchH / 2, 0.6], { color: CONCRETE })); // step
 
   // door (raised onto the porch) + windows
   addDoor(parts, { face: '+z', u: 0, d: l / 2, base: porchH, color: doorC, step: false });
@@ -163,17 +163,17 @@ export function createCottage(width, length, seed) {
   addWindow(parts, { face: '-z', u: (rng() * 2 - 1) * w * 0.22, y: 1.5, w: 0.7, h: 0.7, d: l / 2, lit: rng() < litP, frame: trim });
 
   if (rng() < 0.65) { // chimney, top clears the roof slope at its x
-    const cx = pick([-1, 1], rng) * w * 0.26, cz = -l * 0.2;
+    const cx = pickOne([-1, 1], rng) * w * 0.26, cz = -l * 0.2;
     addChimney(parts, { x: cx, z: cz, top: h + peak * (1 - Math.abs(cx) / hw) + 0.85 });
   }
   if (rng() < 0.55) { // dormer punched through one roof slope
-    const s = pick([-1, 1], rng);
+    const s = pickOne([-1, 1], rng);
     const dxc = s * (hw * 0.42 + 0.14); // nudged out of the slope
     const baseY = h + peak * (1 - Math.abs(dxc) / hw) - 0.4;
     const dw = 0.8, dh = 0.85, dd = 0.8;
-    parts.push(P('box', 'wall', [dxc, baseY + dh / 2, 0], [dw, dh, dd], { color: wall }));
+    parts.push(part('box', 'wall', [dxc, baseY + dh / 2, 0], [dw, dh, dd], { color: wall }));
     // mini gable, ridge perpendicular to the main ridge
-    parts.push(P('gable', 'roof', [dxc, baseY + dh + 0.27, 0], [dw + 0.2, 0.55, dd + 0.15], { rot: Math.PI / 2, color: roofC }));
+    parts.push(part('gable', 'roof', [dxc, baseY + dh + 0.27, 0], [dw + 0.2, 0.55, dd + 0.15], { rot: Math.PI / 2, color: roofC }));
     addWindow(parts, {
       face: s > 0 ? '+x' : '-x', u: 0, y: baseY + dh / 2 + 0.08,
       d: Math.abs(dxc) + dd / 2, w: 0.45, h: 0.5, lit: rng() < litP, frame: trim,
@@ -188,33 +188,33 @@ export function createCottage(width, length, seed) {
 export function createRanch(width, length, height, seed) {
   const rng = mulberry32(seed);
   const w = width, l = length, h = height ?? 3.0;
-  const wall = pick(WALLS, rng), roofC = pick(ROOFS, rng), trim = pick(TRIMS, rng);
-  const doorC = pick(DOORS, rng), shutterC = pick(SHUTTERS, rng);
+  const wall = pickOne(WALLS, rng), roofC = pickOne(ROOFS, rng), trim = pickOne(TRIMS, rng);
+  const doorC = pickOne(DOORS, rng), shutterC = pickOne(SHUTTERS, rng);
   const parts = [];
   const litP = 0.25;
 
-  parts.push(P('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
-  parts.push(P('box', 'concrete', [0, 0.12, 0], [w + 0.25, 0.24, l + 0.25], { color: CONCRETE }));
+  parts.push(part('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
+  parts.push(part('box', 'concrete', [0, 0.12, 0], [w + 0.25, 0.24, l + 0.25], { color: CONCRETE }));
 
   // shallow hip roof (unit pyramid scaled)
   const peak = 1.05 + rng() * 0.5;
-  parts.push(P('pyramid', 'roof', [0, h + peak / 2, 0], [w + 0.75, peak, l + 0.75], { color: roofC }));
+  parts.push(part('pyramid', 'roof', [0, h + peak / 2, 0], [w + 0.75, peak, l + 0.75], { color: roofC }));
 
   // garage bay occupying the right-front corner (inside the footprint)
   const gdx = w / 2 - 1.55;
-  parts.push(P('box', 'metal', [gdx, 1.2, l / 2 + 0.05], [2.6, 2.3, 0.12], { color: 0xd9d6cf })); // rollup door
-  parts.push(P('box', 'concrete', [gdx, 0.08, l / 2 + 0.72], [2.9, 0.16, 1.3], { color: CONCRETE })); // driveway
+  parts.push(part('box', 'metal', [gdx, 1.2, l / 2 + 0.05], [2.6, 2.3, 0.12], { color: 0xd9d6cf })); // rollup door
+  parts.push(part('box', 'concrete', [gdx, 0.08, l / 2 + 0.72], [2.9, 0.16, 1.3], { color: CONCRETE })); // driveway
 
   // covered porch on the left-front corner
   const px = -(w / 2 - 1.45), porchW = 2.2, porchD = 1.2, porchH = 0.32;
   const pcz = l / 2 + porchD / 2 - 0.08;
-  parts.push(P('box', 'concrete', [px, porchH / 2, pcz], [porchW, porchH, porchD], { color: 0xa39d92 }));
+  parts.push(part('box', 'concrete', [px, porchH / 2, pcz], [porchW, porchH, porchD], { color: 0xa39d92 }));
   for (const sx of [-1, 1]) {
-    parts.push(P('box', 'trim', [px + sx * (porchW / 2 - 0.09), porchH + 0.95, pcz + porchD / 2 - 0.14], [0.12, 1.9, 0.12], { color: trim }));
+    parts.push(part('box', 'trim', [px + sx * (porchW / 2 - 0.09), porchH + 0.95, pcz + porchD / 2 - 0.14], [0.12, 1.9, 0.12], { color: trim }));
   }
-  parts.push(P('box', 'roof', [px, porchH + 1.98, pcz + 0.08], [porchW + 0.35, 0.12, porchD + 0.35], { color: roofC }));
+  parts.push(part('box', 'roof', [px, porchH + 1.98, pcz + 0.08], [porchW + 0.35, 0.12, porchD + 0.35], { color: roofC }));
   addDoor(parts, { face: '+z', u: px, d: l / 2, base: porchH, color: doorC, step: false });
-  parts.push(P('box', 'concrete', [px, porchH / 4, l / 2 + porchD + 0.24], [1.3, porchH / 2, 0.55], { color: CONCRETE })); // step
+  parts.push(part('box', 'concrete', [px, porchH / 4, l / 2 + porchD + 0.24], [1.3, porchH / 2, 0.55], { color: CONCRETE })); // step
 
   // windows: one on the free front wall between porch and garage door
   if (gdx - 1.3 - (px + porchW / 2) > 1.4) {
@@ -251,20 +251,20 @@ export function createRanch(width, length, height, seed) {
 export function createTownhouse(width, length, height, seed) {
   const rng = mulberry32(seed);
   const w = width, l = length, h = height ?? 6;
-  const wall = pick(BRICKS, rng), trim = pick(TRIMS, rng);
-  const doorC = pick(DOORS, rng), roofC = pick(ROOFS, rng), shutterC = pick(SHUTTERS, rng);
+  const wall = pickOne(BRICKS, rng), trim = pickOne(TRIMS, rng);
+  const doorC = pickOne(DOORS, rng), roofC = pickOne(ROOFS, rng), shutterC = pickOne(SHUTTERS, rng);
   const parts = [];
   const litP = 0.28;
 
-  parts.push(P('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
-  parts.push(P('box', 'concrete', [0, 0.12, 0], [w + 0.2, 0.24, l + 0.2], { color: CONCRETE }));
-  parts.push(P('box', 'roof', [0, h + 0.07, 0], [w - 0.05, 0.14, l - 0.05], { color: roofC }));
+  parts.push(part('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
+  parts.push(part('box', 'concrete', [0, 0.12, 0], [w + 0.2, 0.24, l + 0.2], { color: CONCRETE }));
+  parts.push(part('box', 'roof', [0, h + 0.07, 0], [w - 0.05, 0.14, l - 0.05], { color: roofC }));
   addParapet(parts, { w, l, top: h + 0.14, color: trim });
 
   const floors = Math.max(2, Math.round((h - 2.4) / 2.3));
   // entry: door + step + flat awning
   addDoor(parts, { face: '+z', u: 0, d: l / 2, color: doorC });
-  parts.push(P('box', 'trim', [0, 2.5, l / 2 + 0.45], [1.7, 0.1, 0.9], { color: trim }));
+  parts.push(part('box', 'trim', [0, 2.5, l / 2 + 0.45], [1.7, 0.1, 0.9], { color: trim }));
   // window grid on the front, scattered columns on the sides
   const cols = Math.max(2, Math.floor(w / 1.9));
   for (let f = 0; f < floors; f++) {
@@ -288,7 +288,7 @@ export function createTownhouse(width, length, height, seed) {
     }
   }
   // roof: access box + AC
-  parts.push(P('box', 'concrete', [w * 0.22, h + 0.14 + 0.95, -l * 0.2], [1.4, 1.9, 1.5], { color: CONCRETE }));
+  parts.push(part('box', 'concrete', [w * 0.22, h + 0.14 + 0.95, -l * 0.2], [1.4, 1.9, 1.5], { color: CONCRETE }));
   if (rng() < 0.8) addACUnit(parts, { x: -w * 0.2, y: h + 0.14, z: l * 0.18, s: 0.6 + rng() * 0.15 });
 
   return { parts, footprint: { w, l } };
@@ -299,13 +299,13 @@ export function createTownhouse(width, length, height, seed) {
 export function createCommercialBlock(width, length, height, seed) {
   const rng = mulberry32(seed);
   const w = width, l = length, h = height ?? 10;
-  const wall = pick(COMMERCIAL, rng), trim = pick(TRIMS, rng), roofC = pick(ROOFS, rng);
-  const doorC = pick(DOORS, rng), awningC = pick(AWNINGS, rng);
+  const wall = pickOne(COMMERCIAL, rng), trim = pickOne(TRIMS, rng), roofC = pickOne(ROOFS, rng);
+  const doorC = pickOne(DOORS, rng), awningC = pickOne(AWNINGS, rng);
   const parts = [];
   const litP = 0.4;
 
-  parts.push(P('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
-  parts.push(P('box', 'roof', [0, h + 0.07, 0], [w - 0.05, 0.14, l - 0.05], { color: roofC }));
+  parts.push(part('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
+  parts.push(part('box', 'roof', [0, h + 0.07, 0], [w - 0.05, 0.14, l - 0.05], { color: roofC }));
   addParapet(parts, { w, l, top: h + 0.14, color: trim });
 
   // ground-floor storefront: tall glass bays + centered entry door
@@ -318,7 +318,7 @@ export function createCommercialBlock(width, length, height, seed) {
     }
     addWindow(parts, { face: '+z', u, y: 1.55, w: 1.5, h: 2.0, d: l / 2, lit: rng() < litP, frame: trim });
   }
-  parts.push(P('box', 'roof', [0, 2.95, l / 2 + 0.5], [Math.min(w * 0.8, 7), 0.14, 1.0], { color: awningC }));
+  parts.push(part('box', 'roof', [0, 2.95, l / 2 + 0.5], [Math.min(w * 0.8, 7), 0.14, 1.0], { color: awningC }));
 
   // upper-floor window rows, front + back; a few on the sides
   const rows = Math.max(1, Math.round((h - 4.2) / 2.6));
@@ -351,9 +351,9 @@ export function createCommercialBlock(width, length, height, seed) {
       s: 0.8 + rng() * 0.35,
     });
   }
-  parts.push(P('box', 'concrete', [w * 0.25, h + 0.14 + 1.0, -l * 0.25], [1.6, 2.0, 1.7], { color: CONCRETE }));
+  parts.push(part('box', 'concrete', [w * 0.25, h + 0.14 + 1.0, -l * 0.25], [1.6, 2.0, 1.7], { color: CONCRETE }));
   if (rng() < 0.6) {
-    parts.push(P('cyl', 'trim',
+    parts.push(part('cyl', 'trim',
       [(rng() * 2 - 1) * w * 0.2, h + 0.14 + 1.4, (rng() * 2 - 1) * l * 0.2],
       [0.14, 2.6, 0.14], { color: 0x555b60 })); // antenna
   }
@@ -366,19 +366,19 @@ export function createCommercialBlock(width, length, height, seed) {
 export function createIndustrialHouse(width, height, seed, length = width) {
   const rng = mulberry32(seed);
   const w = width, l = length, h = height ?? 9;
-  const wall = pick(INDUSTRIAL, rng), roofC = pick(ROOFS, rng), trim = pick(TRIMS, rng);
+  const wall = pickOne(INDUSTRIAL, rng), roofC = pickOne(ROOFS, rng), trim = pickOne(TRIMS, rng);
   const parts = [];
   const litP = 0.12;
 
-  parts.push(P('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
+  parts.push(part('box', 'wall', [0, h / 2, 0], [w, h, l], { color: wall }));
 
   // roof: pitched gable ~half the time, otherwise flat with parapet
   let peak = 0;
   if (rng() < 0.5) {
     peak = 2.2 + rng() * 1.6;
-    parts.push(P('gable', 'roof', [0, h + peak / 2, 0], [w + 1.0, peak, l + 1.0], { color: roofC }));
+    parts.push(part('gable', 'roof', [0, h + peak / 2, 0], [w + 1.0, peak, l + 1.0], { color: roofC }));
   } else {
-    parts.push(P('box', 'roof', [0, h + 0.07, 0], [w - 0.05, 0.14, l - 0.05], { color: roofC }));
+    parts.push(part('box', 'roof', [0, h + 0.07, 0], [w - 0.05, 0.14, l - 0.05], { color: roofC }));
     addParapet(parts, { w, l, top: h + 0.14, color: trim });
   }
   const roofYAt = (x) => peak
@@ -413,17 +413,17 @@ export function createIndustrialHouse(width, height, seed, length = width) {
   const docks = 1 + ((rng() * 2) | 0);
   for (let k = 0; k < docks; k++) {
     const u = docks === 1 ? w * 0.15 : (k === 0 ? w * 0.18 : -w * 0.22);
-    parts.push(P('box', 'metal', [u, 2.4, l / 2 + 0.07], [2.8, 2.8, 0.16], { color: 0xcdd2d6 })); // rollup door
-    parts.push(P('box', 'metal', [u, 3.95, l / 2 + 0.09], [3.05, 0.25, 0.22], { color: 0x6f767c })); // lintel
-    parts.push(P('box', 'concrete', [u, 0.5, l / 2 + 0.7], [3.2, 1.0, 1.2], { color: CONCRETE })); // dock slab
-    parts.push(P('box', 'concrete', [u, 0.25, l / 2 + 1.4], [1.4, 0.5, 0.45], { color: CONCRETE })); // step
+    parts.push(part('box', 'metal', [u, 2.4, l / 2 + 0.07], [2.8, 2.8, 0.16], { color: 0xcdd2d6 })); // rollup door
+    parts.push(part('box', 'metal', [u, 3.95, l / 2 + 0.09], [3.05, 0.25, 0.22], { color: 0x6f767c })); // lintel
+    parts.push(part('box', 'concrete', [u, 0.5, l / 2 + 0.7], [3.2, 1.0, 1.2], { color: CONCRETE })); // dock slab
+    parts.push(part('box', 'concrete', [u, 0.25, l / 2 + 1.4], [1.4, 0.5, 0.45], { color: CONCRETE })); // step
   }
 
   // rooftop: vents + AC; chimney and storage tank by chance
   const vents = 2 + ((rng() * 3) | 0);
   for (let k = 0; k < vents; k++) {
     const vx = (rng() * 2 - 1) * (w / 2 - 2);
-    parts.push(P('cyl', 'metal',
+    parts.push(part('cyl', 'metal',
       [vx, roofYAt(vx) + 0.55, (rng() * 2 - 1) * (l / 2 - 2.5)],
       [0.9, 1.1, 0.9], { color: 0x5f666c }));
   }
@@ -433,13 +433,13 @@ export function createIndustrialHouse(width, height, seed, length = width) {
   }
   if (rng() < 0.5) {
     const chH = h + 6 + rng() * 4;
-    parts.push(P('cyl', 'wall', [w * 0.22, chH / 2, -l * 0.18], [1.7, chH, 1.7], { color: 0x7d6a5c }));
-    parts.push(P('cyl', 'trim', [w * 0.22, chH + 0.15, -l * 0.18], [2.1, 0.3, 2.1], { color: 0x5f666c }));
+    parts.push(part('cyl', 'wall', [w * 0.22, chH / 2, -l * 0.18], [1.7, chH, 1.7], { color: 0x7d6a5c }));
+    parts.push(part('cyl', 'trim', [w * 0.22, chH + 0.15, -l * 0.18], [2.1, 0.3, 2.1], { color: 0x5f666c }));
   }
   if (rng() < 0.45) {
-    const tx = pick([-1, 1], rng) * (w / 2 - 2.2), tz = pick([-1, 1], rng) * (l / 2 - 2.4);
-    parts.push(P('cyl', 'metal', [tx, 1.9, tz], [3.2, 3.8, 3.2], { color: 0xc3cad0 }));
-    parts.push(P('cyl', 'metal', [tx, 3.9, tz], [3.5, 0.25, 3.5], { color: 0x9aa2a8 }));
+    const tx = pickOne([-1, 1], rng) * (w / 2 - 2.2), tz = pickOne([-1, 1], rng) * (l / 2 - 2.4);
+    parts.push(part('cyl', 'metal', [tx, 1.9, tz], [3.2, 3.8, 3.2], { color: 0xc3cad0 }));
+    parts.push(part('cyl', 'metal', [tx, 3.9, tz], [3.5, 0.25, 3.5], { color: 0x9aa2a8 }));
   }
 
   return { parts, footprint: { w, l } };
@@ -455,48 +455,48 @@ export function createGasStation(seed) {
   const rng = mulberry32((seed ^ 0x51ab3f21) >>> 0);
   const parts = [];
   const W = 19, L = 14; // lot extents (x = along the street, z = depth)
-  const WALL = pick([0xf4f0e6, 0xe8e2d4, 0xdfe4e6], rng);
+  const WALL = pickOne([0xf4f0e6, 0xe8e2d4, 0xdfe4e6], rng);
   const TRIM = 0xf1ece2;
-  const ACCENT = pick([0xd64541, 0x2e7d4f, 0x3563a8], rng); // brand color
+  const ACCENT = pickOne([0xd64541, 0x2e7d4f, 0x3563a8], rng); // brand color
 
   // apron slab — asphalt forecourt, matching the driveway ribbon and the
   // road surface (stations.js gives the 'asphalt' mat the road texture)
-  parts.push(P('box', 'asphalt', [0, 0.06, 0], [W, 0.12, L]));
+  parts.push(part('box', 'asphalt', [0, 0.06, 0], [W, 0.12, L]));
 
   // shop box at the back (z = −L/2 + 3.5), flat roof + band + door/windows
   const sw = 10, sl = 5.4, sh = 3.4;
-  parts.push(P('box', 'wall', [0, sh / 2, -L / 2 + sl / 2 + 0.6], [sw, sh, sl], { color: WALL }));
-  parts.push(P('box', 'trim', [0, sh + 0.16, -L / 2 + sl / 2 + 0.6], [sw + 0.4, 0.32, sl + 0.4], { color: TRIM }));
-  parts.push(P('box', 'roof', [0, sh + 0.35, -L / 2 + sl / 2 + 0.6], [sw + 0.8, 0.22, sl + 0.8], { color: ACCENT }));
-  parts.push(P('box', 'glass', [-2.6, 1.5, -L / 2 + sl + 0.62], [2.2, 1.6, 0.08]));
-  parts.push(P('box', 'glass', [2.6, 1.5, -L / 2 + sl + 0.62], [2.2, 1.6, 0.08]));
-  parts.push(P('box', 'door', [0, 1.05, -L / 2 + sl + 0.62], [1.4, 2.1, 0.08]));
+  parts.push(part('box', 'wall', [0, sh / 2, -L / 2 + sl / 2 + 0.6], [sw, sh, sl], { color: WALL }));
+  parts.push(part('box', 'trim', [0, sh + 0.16, -L / 2 + sl / 2 + 0.6], [sw + 0.4, 0.32, sl + 0.4], { color: TRIM }));
+  parts.push(part('box', 'roof', [0, sh + 0.35, -L / 2 + sl / 2 + 0.6], [sw + 0.8, 0.22, sl + 0.8], { color: ACCENT }));
+  parts.push(part('box', 'glass', [-2.6, 1.5, -L / 2 + sl + 0.62], [2.2, 1.6, 0.08]));
+  parts.push(part('box', 'glass', [2.6, 1.5, -L / 2 + sl + 0.62], [2.2, 1.6, 0.08]));
+  parts.push(part('box', 'door', [0, 1.05, -L / 2 + sl + 0.62], [1.4, 2.1, 0.08]));
 
   // canopy: 4 columns + a wide flat roof over the pump islands (z = +2)
   const cy = 4.6, cw = 12, cl = 8;
   for (const sx of [-cw / 2 + 0.6, cw / 2 - 0.6]) {
     for (const sz of [-cl / 2 + 0.6, cl / 2 - 0.6]) {
-      parts.push(P('cyl', 'metal', [sx, cy / 2, 2 + sz], [0.5, cy, 0.5], { color: 0xc3cad0 }));
+      parts.push(part('cyl', 'metal', [sx, cy / 2, 2 + sz], [0.5, cy, 0.5], { color: 0xc3cad0 }));
     }
   }
-  parts.push(P('box', 'roof', [0, cy + 0.35, 2], [cw + 1.6, 0.7, cl + 1.6], { color: ACCENT }));
-  parts.push(P('box', 'trim', [0, cy + 0.85, 2], [cw + 1.7, 0.28, cl + 1.7], { color: TRIM }));
+  parts.push(part('box', 'roof', [0, cy + 0.35, 2], [cw + 1.6, 0.7, cl + 1.6], { color: ACCENT }));
+  parts.push(part('box', 'trim', [0, cy + 0.85, 2], [cw + 1.7, 0.28, cl + 1.7], { color: TRIM }));
   // canopy light strip under the roof
-  parts.push(P('box', 'lit', [0, cy, 2], [cw - 2, 0.14, cl - 2]));
+  parts.push(part('box', 'lit', [0, cy, 2], [cw - 2, 0.14, cl - 2]));
 
   // two pump islands with pumps (red-ish bodies, dark screens)
   for (const sx of [-3, 3]) {
-    parts.push(P('box', 'concrete', [sx, 0.2, 2], [1.6, 0.4, 4.6], { color: 0x8f8a80 }));
-    parts.push(P('box', 'wall', [sx, 0.95, 2], [0.9, 1.3, 1.1], { color: 0xd64541 }));
-    parts.push(P('box', 'glass', [sx, 1.35, 2.58], [0.6, 0.4, 0.06]));
-    parts.push(P('box', 'metal', [sx, 0.55, 3.4], [0.2, 1.1, 0.2], { color: 0x2a2f36 })); // hose stand
+    parts.push(part('box', 'concrete', [sx, 0.2, 2], [1.6, 0.4, 4.6], { color: 0x8f8a80 }));
+    parts.push(part('box', 'wall', [sx, 0.95, 2], [0.9, 1.3, 1.1], { color: 0xd64541 }));
+    parts.push(part('box', 'glass', [sx, 1.35, 2.58], [0.6, 0.4, 0.06]));
+    parts.push(part('box', 'metal', [sx, 0.55, 3.4], [0.2, 1.1, 0.2], { color: 0x2a2f36 })); // hose stand
   }
 
   // tall price sign near the street edge
   const signX = W / 2 - 1.6;
-  parts.push(P('box', 'metal', [signX, 3, L / 2 - 1.4], [0.5, 6, 0.5], { color: 0x8f9aa8 }));
-  parts.push(P('box', 'wall', [signX, 6.6, L / 2 - 1.4], [3.2, 2.2, 0.4], { color: WALL }));
-  parts.push(P('box', 'lit', [signX, 6.6, L / 2 - 1.14], [2.6, 1.2, 0.1]));
+  parts.push(part('box', 'metal', [signX, 3, L / 2 - 1.4], [0.5, 6, 0.5], { color: 0x8f9aa8 }));
+  parts.push(part('box', 'wall', [signX, 6.6, L / 2 - 1.4], [3.2, 2.2, 0.4], { color: WALL }));
+  parts.push(part('box', 'lit', [signX, 6.6, L / 2 - 1.14], [2.6, 1.2, 0.1]));
 
   return { parts, footprint: { w: W, l: L } };
 }
@@ -510,45 +510,45 @@ export function createDepot(seed) {
   const rng = mulberry32((seed ^ 0x7c4dd3a9) >>> 0);
   const parts = [];
   const W = 19, L = 14; // lot extents (x = along the street, z = depth)
-  const WALL = pick([0x9aa2ab, 0xa89e90, 0x8d99a6], rng);   // industrial grays
+  const WALL = pickOne([0x9aa2ab, 0xa89e90, 0x8d99a6], rng);   // industrial grays
   const TRIM = 0x6f7880;
-  const ACCENT = pick([0xe8b93c, 0xd9534f, 0x3563a8], rng); // service livery
+  const ACCENT = pickOne([0xe8b93c, 0xd9534f, 0x3563a8], rng); // service livery
 
   // apron slab — asphalt forecourt + the truck's way in and out
-  parts.push(P('box', 'asphalt', [0, 0.06, 0], [W, 0.12, L]));
+  parts.push(part('box', 'asphalt', [0, 0.06, 0], [W, 0.12, L]));
 
   // main garage box at the back: 13 wide, 8 deep, 4.6 tall, flat roof
   const gw = 13, gl = 8, gh = 4.6, gz = -L / 2 + gl / 2 + 0.6;
-  parts.push(P('box', 'wall', [0, gh / 2, gz], [gw, gh, gl], { color: WALL }));
-  parts.push(P('box', 'trim', [0, gh + 0.18, gz], [gw + 0.5, 0.36, gl + 0.5], { color: TRIM }));
-  parts.push(P('box', 'roof', [0, gh + 0.42, gz], [gw + 0.9, 0.24, gl + 0.9], { color: ACCENT }));
+  parts.push(part('box', 'wall', [0, gh / 2, gz], [gw, gh, gl], { color: WALL }));
+  parts.push(part('box', 'trim', [0, gh + 0.18, gz], [gw + 0.5, 0.36, gl + 0.5], { color: TRIM }));
+  parts.push(part('box', 'roof', [0, gh + 0.42, gz], [gw + 0.9, 0.24, gl + 0.9], { color: ACCENT }));
   // roof beacon — the amber service light, visible across the map
-  parts.push(P('box', 'lit', [gw / 2 - 1.4, gh + 1.05, gz + gl / 2 - 1.4], [0.6, 0.5, 0.6]));
+  parts.push(part('box', 'lit', [gw / 2 - 1.4, gh + 1.05, gz + gl / 2 - 1.4], [0.6, 0.5, 0.6]));
 
   // two roll-up doors on the street face (+z): light panels in dark frames
   for (const dx of [-3.2, 3.2]) {
-    parts.push(P('box', 'trim', [dx, gh / 2 - 0.1, gz + gl / 2 + 0.06], [4.2, 4, 0.12], { color: 0x3f464e }));
-    parts.push(P('box', 'door', [dx, gh / 2 - 0.1, gz + gl / 2 + 0.16], [3.6, 3.5, 0.1], { color: 0xb8c0c8 }));
+    parts.push(part('box', 'trim', [dx, gh / 2 - 0.1, gz + gl / 2 + 0.06], [4.2, 4, 0.12], { color: 0x3f464e }));
+    parts.push(part('box', 'door', [dx, gh / 2 - 0.1, gz + gl / 2 + 0.16], [3.6, 3.5, 0.1], { color: 0xb8c0c8 }));
     // horizontal door ribs
     for (let r = 0; r < 4; r++) {
-      parts.push(P('box', 'trim', [dx, 0.85 + r * 0.85, gz + gl / 2 + 0.23], [3.6, 0.08, 0.06], { color: 0x8d959c }));
+      parts.push(part('box', 'trim', [dx, 0.85 + r * 0.85, gz + gl / 2 + 0.23], [3.6, 0.08, 0.06], { color: 0x8d959c }));
     }
   }
   // garage wall stripe (service livery band along the front)
-  parts.push(P('box', 'trim', [0, 0.55, gz + gl / 2 + 0.06], [gw, 0.5, 0.1], { color: ACCENT }));
+  parts.push(part('box', 'trim', [0, 0.55, gz + gl / 2 + 0.06], [gw, 0.5, 0.1], { color: ACCENT }));
 
   // small office box on the right side, street-facing glass door
   const ow = 4.6, ol = 4.2, oh = 3;
-  parts.push(P('box', 'wall', [W / 2 - ow / 2 - 0.4, oh / 2, -L / 2 + ol / 2 + 0.6], [ow, oh, ol], { color: WALL }));
-  parts.push(P('box', 'roof', [W / 2 - ow / 2 - 0.4, oh + 0.18, -L / 2 + ol / 2 + 0.6], [ow + 0.5, 0.2, ol + 0.5], { color: TRIM }));
-  parts.push(P('box', 'glass', [W / 2 - ow / 2 - 0.4, 1.1, -L / 2 + ol + 0.62], [1.6, 1.4, 0.08]));
-  parts.push(P('box', 'door', [W / 2 - ow - 0.2, 1.05, -L / 2 + ol + 0.62], [1.1, 2.1, 0.08]));
+  parts.push(part('box', 'wall', [W / 2 - ow / 2 - 0.4, oh / 2, -L / 2 + ol / 2 + 0.6], [ow, oh, ol], { color: WALL }));
+  parts.push(part('box', 'roof', [W / 2 - ow / 2 - 0.4, oh + 0.18, -L / 2 + ol / 2 + 0.6], [ow + 0.5, 0.2, ol + 0.5], { color: TRIM }));
+  parts.push(part('box', 'glass', [W / 2 - ow / 2 - 0.4, 1.1, -L / 2 + ol + 0.62], [1.6, 1.4, 0.08]));
+  parts.push(part('box', 'door', [W / 2 - ow - 0.2, 1.05, -L / 2 + ol + 0.62], [1.1, 2.1, 0.08]));
 
   // tall sign near the street edge (mirrors the station's)
   const signX = -W / 2 + 1.6;
-  parts.push(P('box', 'metal', [signX, 3, L / 2 - 1.4], [0.5, 6, 0.5], { color: 0x8f9aa8 }));
-  parts.push(P('box', 'wall', [signX, 6.6, L / 2 - 1.4], [3.2, 2.2, 0.4], { color: WALL }));
-  parts.push(P('box', 'lit', [signX, 6.6, L / 2 - 1.14], [2.6, 1.2, 0.1]));
+  parts.push(part('box', 'metal', [signX, 3, L / 2 - 1.4], [0.5, 6, 0.5], { color: 0x8f9aa8 }));
+  parts.push(part('box', 'wall', [signX, 6.6, L / 2 - 1.4], [3.2, 2.2, 0.4], { color: WALL }));
+  parts.push(part('box', 'lit', [signX, 6.6, L / 2 - 1.14], [2.6, 1.2, 0.1]));
 
   return { parts, footprint: { w: W, l: L } };
 }
@@ -558,7 +558,7 @@ export function createDepot(seed) {
 // dimensions.
 export function createHouse(width, height, seed, style) {
   const rng = mulberry32((seed ^ 0x9e3779b9) >>> 0);
-  const st = style ?? pick(['cottage', 'ranch', 'townhouse'], rng);
+  const st = style ?? pickOne(['cottage', 'ranch', 'townhouse'], rng);
   const l = width * (1.15 + rng() * 0.5);
   const h = height ?? 3.2;
   if (st === 'cottage') return createCottage(width, l, seed);

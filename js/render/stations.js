@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { groundHeight } from '../core/terrain.js';
 import { projectPointPath } from '../core/math2d.js';
+import { assetURL } from '../core/assets.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 import { createGasStation, createDepot } from './houses.js';
 import { ribbonGeometry } from './citymesh.js';
@@ -18,7 +19,7 @@ const PLINTH_MAT = new THREE.MeshLambertMaterial({ color: 0x8f8a80 });
 // box needs a higher repeat (BoxGeometry UVs span 0..1 per face); the
 // driveway ribbon uses world-affine UVs — repeat 1, same tiling as roads.
 const TEX_APRON = (() => {
-  const tex = new THREE.TextureLoader().load('assets/textures/asphalt.png');
+  const tex = new THREE.TextureLoader().load(assetURL('assets/textures/asphalt.png'));
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(3, 2);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -26,7 +27,7 @@ const TEX_APRON = (() => {
   return tex;
 })();
 const TEX_DRIVE = (() => {
-  const tex = new THREE.TextureLoader().load('assets/textures/asphalt.png');
+  const tex = new THREE.TextureLoader().load(assetURL('assets/textures/asphalt.png'));
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
@@ -38,11 +39,11 @@ function makeLabel(text) {
   canvas.width = 256; canvas.height = 64;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = 'rgba(16, 22, 28, 0.85)';
-  roundRect(ctx, 4, 4, 248, 56, 12);
+  labelRoundRect(ctx, 4, 4, 248, 56, 12);
   ctx.fill();
   ctx.strokeStyle = 'rgba(53, 224, 255, 0.5)';
   ctx.lineWidth = 2.5;
-  roundRect(ctx, 4, 4, 248, 56, 12);
+  labelRoundRect(ctx, 4, 4, 248, 56, 12);
   ctx.stroke();
   ctx.fillStyle = '#e8f6fa';
   ctx.font = 'bold 26px system-ui, sans-serif';
@@ -56,7 +57,7 @@ function makeLabel(text) {
   return sprite;
 }
 
-function roundRect(ctx, x, y, w, h, r) {
+function labelRoundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
   ctx.arcTo(x + w, y, x + w, y + h, r);

@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 import { pathCum, samplePath, mulberry32 } from '../core/math2d.js';
+import { assetURL } from '../core/assets.js';
 import { height as heightField, groundHeight, setGroundGrid, isWater, waterLevel } from '../core/terrain.js';
 import { cellRect, parseCell } from '../core/districts.js';
 import { createWater } from './water.js';
@@ -21,7 +22,7 @@ export const SKY_HORIZON = 0xa9cbe8;
 // --- helpers -----------------------------------------------------------------
 
 function loadTexture(file, repeatX = 1, repeatY = 1, mirrored = false) {
-  const tex = new THREE.TextureLoader().load(`assets/textures/${file}`);
+  const tex = new THREE.TextureLoader().load(assetURL(`assets/textures/${file}`));
   tex.wrapS = tex.wrapT = mirrored ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -55,7 +56,7 @@ export function createCityScene(scene, districts) {
   groundGeo.computeVertexNormals();
   // grass: raw texture + mirrored repeat tiling — organic detail with no seam
   // blend bands and no visible repetition
-  const groundTex = new THREE.TextureLoader().load('assets/textures/raw/grass.png');
+  const groundTex = new THREE.TextureLoader().load(assetURL('assets/textures/raw/grass.png'));
   groundTex.wrapS = groundTex.wrapT = THREE.MirroredRepeatWrapping;
   groundTex.repeat.set(640, 640);
   groundTex.colorSpace = THREE.SRGBColorSpace;

@@ -15,5 +15,12 @@ Thumbs.db
 test-results/
 playwright-report/
 
+# generated music/SFX review artifacts (regenerable via scripts/gen-music.mjs;
+# finals land in assets/ via `finalize` after review)
+review/
+
+# single-file standalone export (scripts/export-standalone.mjs)
+roadgame-standalone.html
+
 # generated screenshots (ad-hoc debug/shot scripts; keep the curated ones tracked)
 test/shots/*

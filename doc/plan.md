@@ -3,7 +3,8 @@
 > A static-web traffic simulation game built with three.js and plain JavaScript.
 > Build roads on a budget, connect districts, and keep the city moving.
 
-Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F4 + F3 towing done** · Last updated: 2026-12-29
+Status: **M1 + M1.5 + M1.6 + M2/G1–G3 + FUEL/F1–F4 + F3 towing + M6 building
+inspector done** · Last updated: 2026-12-31
 
 > Next up: **feature work first, balance after** — the G4 feedback/balance
 > pass is deferred until the planned features are in (GUI rework M7,
@@ -843,6 +844,31 @@ and it mishandled cars mid-junction.
   player-like edits every 10 s: 0 s-regressions, 0 teleports, 0 NaN,
   only `exit-trip` despawns). Stress run clean (nan=0).
 
+### Stall-triggered rerouting — deadlock queues dissolve themselves (done 2026-12-31)
+Observed deadlock: a street fills up, several trucks queued at its junction
+want to U-turn back out, the U-turn's exit street is also full
+(`exitSpaceOk` keeps refusing) and the whole arm freezes — everyone waits
+forever while the "!" bubbles stack up.
+- `reconsiderRoutes` alone couldn't fix this: it only switches when the
+  alternative is >20% cheaper *on paper*, and the per-edge congestion EMA
+  (0.85/0.15 smoothing) registers a sudden jam only slowly.
+- **Fix**: `replanStuck` (traffic.js, runs every 1 s, budget 4 cars/pass). A
+  car stalled ≥4 s at a junction line (`lineWaitT`/`slotWaitT`) or crawling
+  ≥6 s anywhere (`stuckT`, queue spilled past the stop line) re-plans its
+  remaining route with the maneuver it cannot execute passed to `findRoute`
+  as `opts.avoid` (soft penalty ×16 — it must exceed the widest tolerance
+  below, or A* returns the avoided edge itself): a genuinely different way
+  around the jam wins even if the detour is longer. Tiered acceptance: a
+  short stall accepts a detour up to ×4 worse; still stuck after 15 s (a real
+  deadlock, e.g. the U-turn's exit street is full) any way around wins, up to
+  ×12 worse. At a true dead end the only route still reuses the blocked edge
+  — the plan is kept and the queue must drain physically (no teleporting).
+  Per-car cooldown 8 s prevents oscillation; `reconsiderRoutes` skips cars
+  replanned in the last 20 s so a fresh detour isn't second-guessed back into
+  the jam on paper costs; adopting a replan resets the wait timers.
+- **Tests**: smoke §7b (stalled car re-routes around a jammed maneuver,
+  unstalled car doesn't, cooldown holds, dead-end U-turn plan is kept).
+
 ---
 
 ## 1. Elevator Pitch
@@ -1296,8 +1322,10 @@ traffic state → citymesh/vehicles (interpolated every frame)
       (F1–F5 in fuel.md; starts after G3)
 
 ### Settings & Audio (planned — see [settings.md](settings.md))
-- [ ] ⚙ Properties dialog: graphics presets/toggles + audio volumes, settings
-      store (S1–S3 in settings.md; music S3 waits on a ComfyUI music workflow)
+- [x] ⚙ Properties dialog: graphics presets/toggles + audio volumes, settings
+      store (S1–S3 in settings.md — **done 2026-12-31**, incl. music via the
+      ComfyUI ACE-Step pipeline and the DJ track switcher; see
+      [settings.md](settings.md) + [music.md](music.md))
 
 ### M3 — Game
 - [ ] Objectives, stars, map select
@@ -1330,13 +1358,15 @@ generation and the composer, so most of this is renderer/material work:
 - [ ] **Volumetric clouds** — drifting cloud layer; may double as the fix
       for the known-issue ugly mountain cones (shadow the skyline)
 
-### M6 — Building inspector (planned — owner idea 2026-12-28)
-Select the buildings inside districts: raycast pick, reuses the car
-inspector panel + selection ring ([inspector.md](inspector.md) I5). The
-panel shows flavor stats — e.g. how many people live there — derived
-deterministically from the building's placement seed (G2's
-seeded-placement rule means rebuilds keep the same numbers), not live sim
-state.
+### M6 — Building inspector (done 2026-12-31)
+Select the buildings inside districts: ground-plane ray pick with the
+car-first grab rule, footprint rectangle selection mark, panel reusing the car
+inspector shell. Flavor stats — residents/jobs, floors, built-year, name —
+derive deterministically from the building's placement seed (`js/core/
+buildingStats.js`, `test/buildingStats.test.mjs`); growth rebuilds keep every
+building's identity. Implementation record: [inspector.md](inspector.md) I5.
+Deferred from the tester feedback: building "areas of effect" (needs an
+influence-radius design) — tracked as I5 v2.
 
 ### M7 — GUI rework (planned — owner idea 2026-12-29 · scope draft, confirm with owner)
 Rework the tool/HUD layer as one coherent pass instead of piecemeal

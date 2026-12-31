@@ -19,7 +19,7 @@ const HINTS = {
 
 import { assetURL } from '../core/assets.js';
 
-export function createHUD(onToolChange, onSpeedChange) {
+export function createHUD(onToolChange, onSpeedChange, onToast = null) {
   const root = document.getElementById('hud');
 
   // small version badge in the topbar — package.json is the single source of
@@ -242,6 +242,7 @@ export function createHUD(onToolChange, onSpeedChange) {
     toastEl.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+    onToast?.(msg, isError); // SFX hook (settings.md S2): the toast blip
   }
   let toastTimer = null;
 

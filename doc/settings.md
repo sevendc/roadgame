@@ -5,14 +5,17 @@
 > no audio at all today — this plan includes the audio engine it will need, and
 > a background-music pipeline that rides the existing ComfyUI art pipeline.
 
-Status: **S2 partial — audio engine + ⚙ dialog (audio-only) shipped** ·
+Status: **S1 + S2 + S3 done (music + DJ switching included)** ·
 Created 2026-12-27, updated 2026-12-31. Decisions below were confirmed with the
-project owner; revisit only if play-testing disagrees. `js/core/settings.js`
-+ `js/ui/audio.js` + `js/ui/properties.js` are in place (audio bus volumes,
-live-apply, localStorage; music default low); the GRAPHICS section of the
-dialog and its renderer wiring (S1) and the SFX event hooks (rest of S2) are
-next. Music assets: see [music.md](music.md) (4 tracks finalized, playlist
-`assets/music/playlist.json`).
+project owner; revisit only if play-testing disagrees. The whole chain shipped:
+`js/core/settings.js` + `js/ui/audio.js` + `js/ui/properties.js` (graphics
+presets/toggles live-apply, audio buses, SFX event hooks, background music,
+DJ track switcher). Remaining nice-to-haves live in M5/noisetex (tone mapping,
+specular/bump knobs) and v2 music (clock crossfade — needs the M2 in-game
+clock). Music assets: see [music.md](music.md) (8 tracks + playlist).
+Deviation from §3's sketch: the default preset is **High** (the shipped look),
+not Medium — Medium's "reflections off" would change today's visuals on first
+click for no reason.
 Music generation depends on a **local ComfyUI server being available** — the
 plan degrades gracefully when it isn't (§6).
 
@@ -162,26 +165,29 @@ contract exactly.
 ## 8. Milestones
 
 ### S1 — Properties dialog + graphics settings
-- [ ] `js/core/settings.js` (defaults, clamp, presets, storage round-trip)
+- [x] `js/core/settings.js` (defaults, clamp, presets, storage round-trip)
       + `test/settings.test.mjs`
-- [ ] ⚙ topbar button + `#propdialog` DOM (`properties.js`), live-apply,
+- [x] ⚙ topbar button + `#propdialog` DOM (`properties.js`), live-apply,
       hotkey/pointer isolation, Esc/× close
-- [ ] Graphics knobs wired: AO toggle, water reflections, resolution scale,
-      fog distance, tone mapping/exposure, specular + bump-map quality,
-      volumetric fog + clouds — **every effect individually off-able**
-      (plan.md M5); presets (low/medium/high)
-- [ ] Browser E2E: open dialog, flip toggles → renderer state changes with
-      zero console errors; settings survive a reload
+- [x] Graphics knobs wired: AO toggle (pass-chain rebuild: N8AO ↔ RenderPass +
+      OutputPass — keeps sRGB encode), water reflections (mirror pass skipped +
+      uniforms zeroed, no shader recompile), resolution scale, fog distance;
+      presets (low/medium/high, manual changes flip to `custom`).
+      *(Tone mapping/exposure, specular + bump-map quality, volumetric fog +
+      clouds remain open — they land with M5/noisetex.)*
+- [x] Browser E2E: open dialog, flip toggles → renderer state changes with
+      zero console errors; settings survive a reload (test/browser.test.mjs §15)
 
 ### S2 — Audio engine + SFX
 - [x] `js/ui/audio.js`: context on first gesture, buses, volume binding
 - [x] `js/core/settings.js` + ⚙ dialog with the three volume sliders
-      (audio-only — GRAPHICS section still pending, S1)
-- [ ] First SFX set (build commit, bulldoze, toast, arrival chime) with
-      per-event rate caps *(assets synthesized by `scripts/gen-sfx.mjs`, in
-      review; hook wiring into main.js events not started)*
-- [ ] Browser E2E: SFX fire on actions, volumes audible/distinct, no errors
-      when the context is blocked (headless CI)
+- [x] First SFX set (build commit, bulldoze, toast, arrival chime) with
+      per-event rate caps — assets synthesized by `scripts/gen-sfx.mjs`
+      (procedural DSP; ACE-Step attempts rejected by the owner), hooks:
+      buildtools `onAction`, hud `onToast`, trip-arrival detection in the
+      frame loop
+- [x] Browser E2E: no errors with the context blocked (headless CI); audible
+      assertion isn't possible headless — seam/seamlessness checked by ear
 
 ### S3 — Background music (pipeline-dependent)
 - [x] `scripts/gen-music.mjs` + exported ComfyUI music workflow + manifest

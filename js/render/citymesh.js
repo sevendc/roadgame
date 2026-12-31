@@ -91,7 +91,8 @@ export function createCityScene(scene, districts) {
 
   // water: animated shader plane below terrain level — visible only where the
   // terrain dips into the river/lake channels (see render/water.js)
-  const water = createWater(scene, { size: SIZE, level: waterLevel() });
+  const waterFx = createWater(scene, { size: SIZE, level: waterLevel() });
+  const water = waterFx.mesh;
 
   // district zones (translucent patches that follow the terrain surface) —
   // rebuilt whenever districts grow (G2) or the ground is re-displaced
@@ -195,8 +196,9 @@ export function createCityScene(scene, districts) {
 
   return {
     water,
+    waterFx, // controller: setReflections() (settings.md S1) + update/dispose
     update(dt, camera = null) {
-      water.update(dt); // advances wave/ripple time uniforms
+      waterFx.update(dt); // advances wave/ripple time uniforms
       // keep the sky sphere centred on the camera so it always surrounds the
       // view (and stays inside the camera's far plane at any pan distance)
       if (camera) sky.position.copy(camera.position);
@@ -1391,8 +1393,14 @@ export function createBuildings(scene, districts, net) {
     const buildings = layoutDistrictBuildings(ds, n);
     for (const b of buildings) {
       // obstacle registry: rect test in buildtools (r kept as a coarse
-      // circle fallback for anything still reading it)
-      spots.push({ x: b.x, z: b.z, ex: b.ex, ez: b.ez, r: b.r });
+      // circle fallback for anything still reading it) + the inspector meta
+      // (M6: kind/districtName/seed/w/l/h ride along — extra fields are
+      // ignored by the rect validation)
+      spots.push({
+        x: b.x, z: b.z, ex: b.ex, ez: b.ez, r: b.r,
+        rot: b.rot,
+        kind: b.kind, districtName: b.districtName, seed: b.seed, w: b.w, l: b.l, h: b.h,
+      });
     }
 
     meshes = assembleBuildings(scene, buildings);

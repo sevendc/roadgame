@@ -3,7 +3,7 @@
 
 import { createNetwork, buildFromLines, ensureAnchors, buildGraph, addSegment, validateSegment, removeSegment } from '../js/core/roadgraph.js';
 import { findRoute } from '../js/core/pathfinding.js';
-import { createFleet, trafficStep, spawnCar, repairFleet, reconsiderRoutes } from '../js/core/traffic.js';
+import { createFleet, trafficStep, spawnCar, repairFleet, reconsiderRoutes, replanStuck } from '../js/core/traffic.js';
 import { createDemand, demandTick, seedResidents } from '../js/core/demand.js';
 import { createEconomy, onTrip, incomePerMin } from '../js/core/economy.js';
 import { VEHICLE_TYPES } from '../js/data/vehicles.js';
@@ -302,6 +302,86 @@ function check(name, cond) {
   }
   reconsiderRoutes(fleet, graph);
   check('reconsiderRoutes keeps the car drivable', fleet.cars.length === 1 && fleet.cars[0].route.length > 0);
+}
+
+// --- 7b. stall-triggered replanning (reroute around a jammed maneuver) ---------
+{
+  // direct street A—B will be the blocked maneuver; a longer ring exists around
+  const net = createNetwork();
+  buildFromLines(net, [
+    { a: { x: -300, z: 0 }, b: { x: 0, z: 0 }, type: 'street' },     // approach
+    { a: { x: 0, z: 0 }, b: { x: 300, z: 0 }, type: 'street' },      // jammed direct
+    { a: { x: 0, z: 0 }, b: { x: 0, z: 300 }, type: 'street' },      // detour ring
+    { a: { x: 0, z: 300 }, b: { x: 300, z: 300 }, type: 'street' },
+    { a: { x: 300, z: 300 }, b: { x: 300, z: 0 }, type: 'street' },
+  ]);
+  const graph = buildGraph(net);
+  const direct = [...graph.edges.values()].find((e) => e.from === '0:0' && e.to === '30:0');
+  const fleet = createFleet();
+  const approach = [...graph.edges.values()].find((e) => e.from === '-30:0' && e.to === '0:0');
+  const car = spawnCar(fleet, graph, 'cityCar',
+    [approach.id, direct.id], 60, '-30:0', '30:0');
+  car.destNode = '30:0';
+  // not stuck yet: no replan
+  replanStuck(fleet, graph);
+  check('unstalled car keeps its route', car.route[1] === direct.id);
+  // stuck at the line for 5 s: re-route around the blocked maneuver
+  car.lineWaitT = 5;
+  fleet.simT = 10;
+  replanStuck(fleet, graph);
+  check('stalled car re-routes around the jam', car.route[1] !== direct.id);
+  check('rerouted car keeps the current edge', car.route[0] === approach.id);
+  check('detour goes around the ring', graph.edges.get(car.route[1])?.to === '0:30');
+  check('wait timers reset after replan', car.lineWaitT === 0 && car.slotWaitT === 0);
+  // cooldown: immediately stuck again does not re-plan within the cooldown
+  car.lineWaitT = 5;
+  replanStuck(fleet, graph);
+  check('replan respects its cooldown', car.route[1] !== direct.id);
+}
+{
+  // a true dead end: the only continuation is the U-turn — the plan is kept
+  const net = createNetwork();
+  buildFromLines(net, [
+    { a: { x: 0, z: 0 }, b: { x: 300, z: 0 }, type: 'street' },
+  ]);
+  const graph = buildGraph(net);
+  const fleet = createFleet();
+  const fwd = [...graph.edges.values()].find((e) => e.from === '0:0' && e.to === '30:0');
+  const back = [...graph.edges.values()].find((e) => e.from === '30:0' && e.to === '0:0');
+  const car = spawnCar(fleet, graph, 'cityCar', [fwd.id, back.id], 60, '0:0', '0:0');
+  car.destNode = '0:0';
+  car.lineWaitT = 5;
+  fleet.simT = 10;
+  replanStuck(fleet, graph);
+  check('dead-end U-turn plan is kept', car.route[1] === back.id);
+}
+{
+  // desperate tier: the only way around is ~10x longer and congestion hasn't
+  // registered yet (cong = 0) — after a long stall the car still escapes
+  const net = createNetwork();
+  buildFromLines(net, [
+    { a: { x: -300, z: 0 }, b: { x: 0, z: 0 }, type: 'street' },     // approach
+    { a: { x: 0, z: 0 }, b: { x: 300, z: 0 }, type: 'street' },      // jammed direct
+    { a: { x: 0, z: 0 }, b: { x: 0, z: 600 }, type: 'street' },
+    { a: { x: 0, z: 600 }, b: { x: 900, z: 600 }, type: 'street' },
+    { a: { x: 900, z: 600 }, b: { x: 900, z: 300 }, type: 'street' },
+    { a: { x: 900, z: 300 }, b: { x: 300, z: 300 }, type: 'street' },
+    { a: { x: 300, z: 300 }, b: { x: 300, z: 0 }, type: 'street' },  // ring back to dest
+  ]);
+  const graph = buildGraph(net);
+  const direct = [...graph.edges.values()].find((e) => e.from === '0:0' && e.to === '30:0');
+  const approach = [...graph.edges.values()].find((e) => e.from === '-30:0' && e.to === '0:0');
+  const fleet = createFleet();
+  const car = spawnCar(fleet, graph, 'cityCar', [approach.id, direct.id], 60, '-30:0', '30:0');
+  car.destNode = '30:0';
+  car.lineWaitT = 5; // short stall: sane tolerance only — the ring is too long
+  fleet.simT = 10;
+  replanStuck(fleet, graph);
+  check('short stall does not take an absurd detour', car.route.length === 2);
+  car.lineWaitT = 16; // deadlock-tier stall: any way around wins
+  fleet.simT = 20;    // past the per-car cooldown
+  replanStuck(fleet, graph);
+  check('long stall escapes via the ring', car.route.length > 2 && graph.edges.get(car.route[1])?.to === '0:60');
 }
 
 // --- 8. demolish ------------------------------------------------------------

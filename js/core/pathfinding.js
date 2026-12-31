@@ -3,7 +3,13 @@
 
 // Route = list of directed edge ids. Cost = travel time estimate, scaled by
 // vehicle penalties (trucks hate dirt roads). freeFlowTime = ideal trip time.
-export function findRoute(graph, veh, fromKey, toKey) {
+// opts.avoid: Set of edge ids the route should steer around (a car stuck at a
+// junction re-plans with the maneuver it cannot execute in here, so a genuinely
+// different way around wins). opts.avoidPenalty: cost multiplier for those
+// edges (soft avoidance — a true dead end still routes through, just priced).
+// The penalty must exceed replanStuck's widest acceptance tolerance, or A*
+// returns the avoided edge itself for long detours.
+export function findRoute(graph, veh, fromKey, toKey, opts = {}) {
   if (fromKey === toKey) return null;
   const target = graph.nodes.get(toKey);
   if (!target) return null;
@@ -12,6 +18,8 @@ export function findRoute(graph, veh, fromKey, toKey) {
   const prev = new Map();     // edgeId -> previous edgeId
   const open = [];            // simple priority queue (small graphs)
 
+  const avoid = opts.avoid ?? null;
+  const avoidPenalty = opts.avoidPenalty ?? 16;
   const h = (edge) => {
     const node = graph.nodes.get(edge.to);
     return Math.hypot(node.x - target.x, node.z - target.z) / veh.maxSpeed;
@@ -23,6 +31,7 @@ export function findRoute(graph, veh, fromKey, toKey) {
     const cong = edge.cong ?? 0;
     let c = (edge.length / v0) * (1 + cong * 4);
     if (edge.type === 'dirt') c *= veh.dirtPenalty;
+    if (avoid && avoid.has(edge.id)) c *= avoidPenalty;
     c *= 0.92 + Math.random() * 0.16;
     return c;
   };

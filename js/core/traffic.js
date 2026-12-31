@@ -511,6 +511,9 @@ export function reconsiderRoutes(fleet, graph) {
     if (budget <= 0) break;
     if (car.mode !== 'lane' || !car.destNode) continue;
     if (car.crossNode) continue;
+    // a freshly stall-replanned car keeps its detour for a while — don't
+    // second-guess it back into the jam on paper costs (replanStuck below)
+    if (fleet.simT - (car.lastReplanT ?? -99) < 20) continue;
     const edge = graph.edges.get(car.edgeId);
     if (!edge) continue;
     if (car.edgeIdx + 1 >= car.route.length) continue;
@@ -534,6 +537,72 @@ export function reconsiderRoutes(fleet, graph) {
   }
 }
 
+// --- stall-triggered replanning ----------------------------------------------
+// reconsiderRoutes only switches when an alternative is clearly cheaper *on
+// paper* — but a car standing at a junction line (queue spillback, or a U-turn
+// whose exit street is full) is stuck for as long as that takes to drain, and
+// the congestion EMA registers the jam only slowly. So: after a few seconds of
+// stall the car re-plans its remaining route with the maneuver it cannot
+// execute avoided (findRoute opts.avoid), and adopts a genuinely different way
+// around the jam even if the detour is somewhat longer. At a true dead end the
+// only route still re-uses the blocked edge — the plan is kept and the queue
+// must drain physically.
+const REPLAN_STALL_S = 4;     // seconds stuck before a car re-plans
+const REPLAN_CRAWL_S = 6;     // general crawl threshold (mid-edge queue spillback)
+const REPLAN_COOLDOWN_S = 8;  // per-car minimum time between re-plans
+const REPLAN_TOLERANCE = 4;   // accept the detour up to this factor worse
+// still stuck after 15 s (a real deadlock, e.g. the U-turn exit street is
+// full): any way around beats standing forever, so the detour tolerance
+// widens a lot — even a long ring road wins over a frozen queue.
+const REPLAN_DESPERATE_S = 15;
+const REPLAN_DESPERATE_TOL = 12;
+// must stay above REPLAN_DESPERATE_TOL, or A* returns the avoided edge itself
+const REPLAN_AVOID_PENALTY = 16;
+
+export function replanStuck(fleet, graph) {
+  let budget = 4;
+  for (const car of fleet.cars) {
+    if (budget <= 0) break;
+    if (car.mode !== 'lane' || !car.destNode || car.crossNode) continue;
+    if (car.edgeIdx + 1 >= car.route.length) continue;
+    const edge = graph.edges.get(car.edgeId);
+    if (!edge) continue;
+    // stall at a junction line (queueing for a slot / exit space) or a long
+    // crawl anywhere (queue spilled back past the stop line)
+    const stall = Math.max(car.lineWaitT ?? 0, car.slotWaitT ?? 0);
+    const crawl = car.stuckT ?? 0;
+    const stuckFor = Math.max(stall, crawl > REPLAN_CRAWL_S ? crawl : 0);
+    if (stuckFor < REPLAN_STALL_S) continue;
+    if (fleet.simT - (car.lastReplanT ?? -99) < REPLAN_COOLDOWN_S) continue;
+    const nextEdgeId = car.route[car.edgeIdx + 1];
+    let old = 0;
+    for (let i = car.edgeIdx + 1; i < car.route.length; i++) {
+      const e = graph.edges.get(car.route[i]);
+      if (!e) { old = Infinity; break; }
+      old += edgeCostSteady(graph, e, car.veh.maxSpeed);
+    }
+    const alt = findRoute(graph, car.veh, edge.to, car.destNode,
+      { avoid: new Set([nextEdgeId]), avoidPenalty: REPLAN_AVOID_PENALTY });
+    if (!alt || !alt.edges.length) continue;
+    let altCost = 0;
+    for (const eid of alt.edges) {
+      altCost += edgeCostSteady(graph, graph.edges.get(eid), car.veh.maxSpeed);
+    }
+    // adopt only if it actually escapes the blocked maneuver and stays a sane
+    // detour — the longer the stall, the worse a detour we accept (at a true
+    // dead end the only route re-uses the edge and is never adopted)
+    const tol = stuckFor >= REPLAN_DESPERATE_S ? REPLAN_DESPERATE_TOL : REPLAN_TOLERANCE;
+    if (alt.edges[0] !== nextEdgeId && altCost < old * tol) {
+      car.route = [...car.route.slice(0, car.edgeIdx + 1), ...alt.edges];
+      car.lineWaitT = 0;
+      car.slotWaitT = 0;
+    }
+    // cooldown either way — don't re-plan the same stall every pass
+    car.lastReplanT = fleet.simT;
+    budget--;
+  }
+}
+
 // --- main step ---------------------------------------------------------------
 
 export function trafficStep(fleet, graph, dt, hooks = {}) {
@@ -545,6 +614,9 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
   if (fleet._congT >= 0.5) { fleet._congT = 0; updateCongestion(graph); }
   fleet._recheckT = (fleet._recheckT ?? 0) + dt;
   if (fleet._recheckT >= 2.0) { fleet._recheckT = 0; reconsiderRoutes(fleet, graph); }
+  // stall-triggered replans: cars stuck at a jammed junction re-route around it
+  fleet._replanT = (fleet._replanT ?? 0) + dt;
+  if (fleet._replanT >= 1.0) { fleet._replanT = 0; replanStuck(fleet, graph); }
 
   // NOTE: parked-car reactivation lives in demand.js (parkedPhase) — residents
   // pick their next trip from the district demand matrix there.

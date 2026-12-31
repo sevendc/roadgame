@@ -3,7 +3,7 @@
 // fires with the merged state, and a corrupted/partial localStorage entry
 // loads without throwing. Run: node test/settings.test.mjs
 
-import { createSettings, DEFAULTS, STORAGE_KEY } from '../js/core/settings.js';
+import { createSettings, DEFAULTS, STORAGE_KEY, applyPreset } from '../js/core/settings.js';
 
 let failures = 0;
 function check(name, cond) {
@@ -29,7 +29,7 @@ function fakeStorage() {
   check('defaults: master 0.7', v.audio.master === 0.7);
   check('defaults: music low (0.4)', v.audio.music === 0.4);
   check('defaults: sfx 0.8', v.audio.sfx === 0.8);
-  check('defaults: gfx preset medium', v.gfx.preset === 'medium');
+  check('defaults: gfx preset high (today\u2019s look: AO + reflections on)', v.gfx.preset === 'high');
   const a = s.get(), b = s.get();
   check('get() returns a copy, not the live state', a !== b && a.audio !== b.audio);
 }
@@ -77,12 +77,29 @@ function fakeStorage() {
   store.setItem(STORAGE_KEY, JSON.stringify({ audio: { music: 0.6 } }));
   const s2 = createSettings({ storage: store });
   const v = s2.get();
-  check('partial storage merges over defaults', v.audio.music === 0.6 && v.audio.master === 0.7 && v.gfx.preset === 'medium');
+  check('partial storage merges over defaults', v.audio.music === 0.6 && v.audio.master === 0.7 && v.gfx.preset === 'high');
 
   store._map.clear();
   store.setItem(STORAGE_KEY, JSON.stringify({ audio: { music: 42 } }));
   const s3 = createSettings({ storage: store });
   check('out-of-range stored values are re-clamped on load', s3.get().audio.music === 1);
+}
+
+// graphics presets (S1) -----------------------------------------------------------
+{
+  const s = createSettings({ storage: fakeStorage() });
+  applyPreset(s, 'low');
+  let g = s.get().gfx;
+  check('preset low: ao+refl off, 75% res, short fog', !g.ao && !g.waterRefl && g.resScale === 0.75 && g.fogDist === 1600 && g.preset === 'low');
+  check('preset low leaves audio untouched', s.get().audio.music === 0.4);
+  applyPreset(s, 'high');
+  g = s.get().gfx;
+  check('preset high: ao+refl on, full res, default fog', g.ao && g.waterRefl && g.resScale === 1 && g.fogDist === null && g.preset === 'high');
+  s.set('gfx', { ao: false, preset: 'custom' });
+  check('manual toggle flips preset to custom', s.get().gfx.preset === 'custom' && !s.get().gfx.ao && s.get().gfx.waterRefl);
+  const before = JSON.stringify(s.get());
+  applyPreset(s, 'bogus');
+  check('unknown preset is a no-op', JSON.stringify(s.get()) === before);
 }
 
 if (failures) { console.error(`\n${failures} FAILURE(S)`); process.exit(1); }

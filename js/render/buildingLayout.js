@@ -63,7 +63,7 @@ function overlapsBuilding(buildings, x, z, ex, ez) {
   return false;
 }
 
-function tryPlace(kind, di, x0, z0, net, out) {
+function tryPlace(kind, di, districtName, x0, z0, net, out) {
   const brand = mulberry32(hashSeed(x0, z0, di));
   const x = x0 + (brand() - 0.5) * 5;
   const z = z0 + (brand() - 0.5) * 5;
@@ -75,15 +75,22 @@ function tryPlace(kind, di, x0, z0, net, out) {
   const ex = (rot ? fp.l : fp.w) / 2, ez = (rot ? fp.w : fp.l) / 2;
   if (hitsRoad(net, x, z, ex, ez)) return null;
   if (overlapsBuilding(out, x, z, ex, ez)) return null;
+  // height = top of the tallest part (footprint only carries w/l) — the
+  // building inspector derives floors/built-year from it (inspector.md I5)
+  let h = 0;
+  for (const p of spec.parts) h = Math.max(h, p.pos[1] + p.size[1] / 2);
   const entry = {
     x, z, rot, ex, ez, parts: spec.parts,
     r: Math.max(fp.w, fp.l) * 0.75 + 2.5, // coarse circle fallback for build validation
+    // inspector meta (M6): deterministic identity — same seed → same flavor
+    kind, districtName, seed, w: fp.w, l: fp.l, h,
   };
   out.push(entry);
   return entry;
 }
 
-// Returns the list of buildings for every district: { x, z, rot, ex, ez, r, parts }.
+// Returns the list of buildings for every district:
+// { x, z, rot, ex, ez, r, parts, kind, districtName, seed, w, l, h }.
 export function layoutDistrictBuildings(districts, net) {
   const buildings = [];
   districts.list.forEach((d, di) => {
@@ -94,13 +101,13 @@ export function layoutDistrictBuildings(districts, net) {
       const before = buildings.length;
       for (const ox of GRID_OFFSETS) {
         for (const oz of GRID_OFFSETS) {
-          tryPlace(kind, di, cell.minX + ox, cell.minZ + oz, net, buildings);
+          tryPlace(kind, di, d.name, cell.minX + ox, cell.minZ + oz, net, buildings);
         }
       }
       if (buildings.length === before) {
         // guarantee: an annexed block gets at least one building. The center
         // candidate stays clear of the ring streets for every building style.
-        tryPlace(kind, di, cell.minX + 20, cell.minZ + 20, net, buildings);
+        tryPlace(kind, di, d.name, cell.minX + 20, cell.minZ + 20, net, buildings);
       }
     }
   });

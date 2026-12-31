@@ -3,6 +3,8 @@
 
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { N8AOPass } from 'n8ao';
 import { createCamera } from './render/camera.js';
@@ -141,7 +143,43 @@ aoPass.configuration.intensity = 4.0; // grounded contacts, still soft (README: 
 aoPass.configuration.transparencyAware = false;
 // gammaCorrection stays on (no OutputPass behind it); tone mapping stays default
 composer.addPass(aoPass);
-composer.addPass(new SMAAPass(window.innerWidth * renderer.getPixelRatio(), window.innerHeight * renderer.getPixelRatio()));
+const smaaPass = new SMAAPass(window.innerWidth * renderer.getPixelRatio(), window.innerHeight * renderer.getPixelRatio());
+composer.addPass(smaaPass);
+
+// AO toggle (settings.md S1): N8AO's own gammaCorrection provides the final
+// sRGB encode (doc/art-pipeline.md), so simply disabling the pass would leave
+// the frame linear. When AO is OFF the chain becomes RenderPass → OutputPass
+// (sRGB) → SMAA — same look, zero AO cost. aoPass is kept alive so re-enabling
+// restores its exact tuning. Rare, user-initiated: a one-frame hitch is fine.
+const FOG_DEFAULT = 3800; // keep in sync with scene.fog below
+let plainPasses = null; // lazily created AO-off chain
+function setAoEnabled(on) {
+  if (on) {
+    composer.passes = [aoPass, smaaPass];
+    return;
+  }
+  if (!plainPasses) {
+    const renderPass = new RenderPass(scene, cam.camera);
+    const outputPass = new OutputPass();
+    plainPasses = [renderPass, outputPass, smaaPass];
+  }
+  composer.passes = plainPasses;
+}
+
+// --- graphics settings application (settings.md S1) ---------------------------
+// Called on every gfx change (subscribed after createSettings below) and once
+// at boot. resScale multiplies the (capped) device pixel ratio.
+function applyGfx(g) {
+  setAoEnabled(g.ao);
+  cityFx.waterFx.setReflections(g.waterRefl);
+  const pr = Math.min(window.devicePixelRatio, 2) * g.resScale;
+  renderer.setPixelRatio(pr);
+  composer.setPixelRatio(pr);
+  composer.setSize(window.innerWidth, window.innerHeight);
+  const far = g.fogDist ?? FOG_DEFAULT;
+  scene.fog.near = Math.round(far * (900 / FOG_DEFAULT));
+  scene.fog.far = far;
+}
 
 // --- save / share ------------------------------------------------------------
 // Autosave every 10 s of wall time (and on tab hide/close). The "Share"
@@ -222,6 +260,8 @@ function setTimeScale(s) {
 const settings = createSettings();
 const audio = createAudio(settings);
 audio.arm();
+settings.subscribe((s) => applyGfx(s.gfx));
+applyGfx(settings.get().gfx); // restore a previous session's tweaks (e.g. AO off)
 createPropertiesDialog({ settings, audio });
 
 let build = null;
@@ -234,7 +274,7 @@ const hud = createHUD((tool) => {
   // the inspector and the build tray are mutually exclusive: picking an
   // entity puts the UI in Select mode; choosing a build tool closes the panel
   if (tool !== 'select') inspector?.clear();
-}, (s) => { timeScale = s; });
+}, (s) => { timeScale = s; }, () => audio.sfx('toast')); // toast blip (settings.md S2)
 // Pause-menu Reset (the only menu entry for now): wipe the autosave and any
 // ?seed= / #s= pin, then reload into a brand-new city. `resetting` keeps the
 // beforeunload/visibilitychange autosave from resurrecting the old session
@@ -272,7 +312,7 @@ inspector = createInspector({
   scene,
   camera: cam.camera,
   domElement: renderer.domElement,
-  getState: () => ({ fleet, dem, graph, seed, service }),
+  getState: () => ({ fleet, dem, graph, seed, service, buildings: state.buildings }),
   camRig: cam,
 });
 
@@ -310,6 +350,8 @@ const state = {
     hud,
     // Select-mode left clicks pick cars (inspector.md I1)
     onSelectClick: (e) => inspector.pickAt(e),
+    // SFX hooks (settings.md S2): build/replace commit + bulldoze sounds
+    onAction: (kind) => audio.sfx(kind === 'bulldoze' ? 'bulldoze' : 'build'),
     // Lot-tool clicks (fuel.md F2/F4): the Fuel & Charge station and — once
     // unlocked by the first station — the Service Depot
     onStationClick: (p, tool) => {
@@ -409,6 +451,7 @@ const SIM_DT = 1 / 30; // 30 Hz fixed-step simulation
 let accumulator = 0;
 let hudT = 0;
 let saveT = 0;
+let lastTrips = null; // arrival-chime detection (see frame loop; null = boot baseline)
 
 const clock = new THREE.Clock();
 function frame() {
@@ -434,6 +477,12 @@ function frame() {
   hudT += dt;
   if (hudT > 0.2) {
     hudT = 0;
+    // arrival chime (settings.md S2): fires when completed trips increased
+    // since the last HUD tick; audio.js rate-caps it (a 4× day must not
+    // machine-gun chimes)
+    if (lastTrips === null) lastTrips = econ.trips; // restored saves start quiet
+    else if (econ.trips > lastTrips) audio.sfx('arrival');
+    lastTrips = econ.trips;
     hud.update({
       budget: econ.budget,
       trips: econ.trips,

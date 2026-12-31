@@ -168,15 +168,24 @@ or starting a build.
 - [ ] Fuel bar; Low fuel → rerouting / Refueling at … / Stranded / Tow states
 - [ ] Truck panel shows "Towing <plate> → <station|portal>"
 
-### I5 — Building inspector (planned — owner idea 2026-12-28, plan.md M6)
-- [ ] Raycast pick on district buildings — cars first (existing nearest-in-
-      24px rule), buildings only when no car is in grab radius
-- [ ] Panel (reuses the car panel shell): name, type, **residents**, jobs,
-      floors, built-year — flavor stats derived from the building's
-      placement seed (deterministic, survives G2 rebuilds), not live sim
-      state
-- [ ] Selection feedback: hover tint + selected outline/ring scaled to the
-      building footprint (the car ring is the wrong shape)
+### I5 — Building inspector (owner idea 2026-12-28, plan.md M6 — **done 2026-12-31**)
+- [x] Pick on district buildings — cars first (existing nearest-in-24px rule),
+      buildings only when no car is in grab radius; the click ray is marched
+      onto the (flattened) district ground and the hit tested against the
+      rotated footprint (`pickBuilding` in inspector.js)
+- [x] Panel (reuses the car panel shell): icon + derived name (e.g. "🏠 Hazel
+      Homestead"), kind · district, **residents** (housing) / jobs (commercial
+      + industrial), floors · built-year · m² — flavor stats from
+      `js/core/buildingStats.js`, derived deterministically from the building's
+      placement seed (survives G2 rebuilds; Node-tested in
+      `test/buildingStats.test.mjs`)
+- [x] Selection feedback: footprint-sized rectangle mark (translucent fill +
+      accent outline, rotated to the building) — the car ring is the wrong
+      shape. Buildings are excluded from the per-frame ring tick (no live sim
+      state to follow).
+- Layout entries (`buildingLayout.js`) now carry `kind, districtName, seed,
+  w, l, h, rot` alongside the geometry; `spots` (the obstacle registry) rides
+  the same fields — build validation ignores the extras.
 
 ## 9. Risks / open questions
 

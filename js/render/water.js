@@ -151,6 +151,9 @@ export function createWater(scene, { size, level }) {
     }
   `;
 
+  // reflection strength constants — shared by the uniforms and the toggle
+  const REFL_FLOOR = 0.06, REFL_MAX = 0.95;
+
   const uniforms = THREE.UniformsUtils.merge([
     THREE.UniformsLib.fog,
     {
@@ -161,8 +164,8 @@ export function createWater(scene, { size, level }) {
       uSunColor: { value: new THREE.Color(0xfff3dd) },
       uDistortion: { value: 0.03 },
       uRippleStrength: { value: 0.28 },
-      uReflFloor: { value: 0.06 },
-      uReflMax: { value: 0.95 },
+      uReflFloor: { value: REFL_FLOOR },
+      uReflMax: { value: REFL_MAX },
       uSpecStrength: { value: 0.3 },
       uAlphaMin: { value: 0.88 },
     },
@@ -188,8 +191,16 @@ export function createWater(scene, { size, level }) {
   water.position.y = level;
   scene.add(water);
 
+  // Reflections toggle (settings.md S1 "water refl."): OFF skips the entire
+  // mirror-camera pass (the single most expensive optional effect — settings.md
+  // §2) AND zeroes the reflection contribution via uniforms, so no shader
+  // recompile is needed and the water reads as plain shader water (waves, sun
+  // spec, fresnel alpha still work).
+  let reflOn = true;
+
   // mirror-camera pass, modelled on three's Reflector
   water.onBeforeRender = function (renderer, renderScene, camera) {
+    if (!reflOn) return;
     reflectorWorldPosition.setFromMatrixPosition(water.matrixWorld);
     cameraWorldPosition.setFromMatrixPosition(camera.matrixWorld);
 
@@ -265,6 +276,11 @@ export function createWater(scene, { size, level }) {
 
   return {
     mesh: water,
+    setReflections(on) {
+      reflOn = !!on;
+      uniforms.uReflFloor.value = reflOn ? REFL_FLOOR : 0;
+      uniforms.uReflMax.value = reflOn ? REFL_MAX : 0;
+    },
     update(dt) {
       uniforms.uTime.value += dt;
     },

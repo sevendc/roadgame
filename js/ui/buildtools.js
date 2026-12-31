@@ -97,7 +97,7 @@ const CLICK_PX = 8;       // screen-space threshold that separates a click from 
 // the camera.
 const roadTypeOf = (t) => (t === 'curve' ? 'street' : t);
 
-export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange, onSelectClick = null, onStationClick = null, onStationDoze = null }) {
+export function createBuildTools({ scene, camera, domElement, getState, econ, hud, onChange, onSelectClick = null, onStationClick = null, onStationDoze = null, onAction = null }) {
   const raycaster = new THREE.Raycaster();
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const pointer = new THREE.Vector2();
@@ -402,6 +402,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       return;
     }
     onChange();
+    onAction?.('build'); // SFX hook (settings.md S2) — replace is a build action
     clearPreview();
     hud.toast?.(`Road replaced with ${def.name}${seg.locked ? '' : ` ($${cost.toLocaleString()})`}`, false);
   }
@@ -501,6 +502,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       return null;
     }
     onChange();
+    onAction?.('build'); // SFX hook (settings.md S2)
     return res;
   }
 
@@ -737,6 +739,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
     removeSegment(net, bestId);
     refund(econ, Math.round(seg.costPaid * 0.3));
     onChange();
+    onAction?.('bulldoze'); // SFX hook (settings.md S2)
   }
 
   // mouse wheel / trackpad scroll bends the pending road (drag or chain) — but

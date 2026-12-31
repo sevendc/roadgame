@@ -15,6 +15,7 @@ import { routePts } from '../render/routepath.js';
 import { createRouteOverlay } from '../render/routemesh.js';
 import { groundHeight } from '../core/terrain.js';
 import { stationLoad, serviceRate, SLOTS } from '../core/service.js';
+import { buildingStats } from '../core/buildingStats.js';
 
 const ACCENT = 0x35e0ff;
 const PANEL_HZ = 10;      // panel DOM refresh (per second)
@@ -32,8 +33,37 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
   ring.visible = false;
   scene.add(ring);
 
+  // building selection mark (inspector.md I5): a footprint-sized rectangle
+  // (the car ring is the wrong shape) — translucent fill + accent outline,
+  // rotated to the building's orientation, riding the flattened district ground
+  const markFill = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: ACCENT, transparent: true, opacity: 0.12, depthWrite: false }),
+  );
+  const markOutline = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, 0, -0.5),
+      new THREE.Vector3(0.5, 0, 0.5), new THREE.Vector3(-0.5, 0, 0.5),
+    ]),
+    new THREE.LineBasicMaterial({ color: ACCENT, transparent: true, opacity: 0.9 }),
+  );
+  const bmark = new THREE.Group();
+  bmark.add(markFill, markOutline);
+  bmark.visible = false;
+  scene.add(bmark);
+
+  function placeBuildingMark(b) {
+    const pad = 0.9; // m of outline air around the footprint
+    markFill.scale.set(b.w + pad, 1, b.l + pad);
+    markOutline.scale.set(b.w + pad, 1, b.l + pad);
+    bmark.position.set(b.x, groundHeight(b.x, b.z) + 0.15, b.z);
+    bmark.rotation.y = b.rot;
+    bmark.visible = true;
+  }
+
   // --- selection state ---------------------------------------------------------
-  // { kind: 'car', id } | { kind: 'waiting', entry } | { kind: 'station', id } | null
+  // { kind: 'car', id } | { kind: 'waiting', entry } | { kind: 'station', id }
+  // | { kind: 'building', entry } | null
   let sel = null;
   let following = false;
   let panelT = 0;
@@ -52,6 +82,12 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
       if (!station) { clear(false); return null; } // bulldozed
       return station;
     }
+    if (sel.kind === 'building') {
+      // growth rebuilds the layout — identity is by reference in the live list
+      const list = st.buildings?.() ?? [];
+      if (!list.includes(sel.entry)) { clear(false); return null; }
+      return sel.entry;
+    }
     if (!st.dem.waiting.includes(sel.entry)) { clear(false); return null; }
     return sel.entry;
   }
@@ -61,6 +97,7 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
     sel = next;
     panel.hidden = false;
     panelT = 1; // refresh immediately
+    if (next.kind === 'building') placeBuildingMark(next.entry);
     refreshPanel(resolve());
   }
 
@@ -69,6 +106,7 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
   function clear(stopFollow = true) {
     sel = null;
     ring.visible = false;
+    bmark.visible = false;
     overlay.set(null);
     panel.hidden = true;
     if (stopFollow && following) unfollow();
@@ -114,7 +152,48 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
       if (d <= grab && d < bestD) { bestD = d; best = { kind: 'station', id: s.id }; }
     }
     if (best) select(best);
-    else clear();
+    else pickBuilding(px, py, rect); // buildings only when no car is in grab radius (I5)
+  }
+
+  // Building pick fallback (inspector.md I5, plan.md M6): cast the click ray
+  // onto the (flattened) district ground and take the building whose rotated
+  // footprint contains the point. Iterating the ray/ground height twice keeps
+  // the pick honest on mildly undulating terrain — districts are flattened, so
+  // this converges immediately in practice.
+  function pickBuilding(px, py, rect) {
+    const st = getState();
+    const list = st.buildings?.() ?? [];
+    if (!list.length) { clear(); return; }
+    const nx = (px / rect.width) * 2 - 1;
+    const ny = -(py / rect.height) * 2 + 1;
+    const dir = new THREE.Vector3(nx, ny, 0.5).unproject(camera).sub(camera.position).normalize();
+    // ray: camera.position + t*dir; solve for y = h iteratively (start at 0)
+    let y = 0;
+    let point = null;
+    for (let it = 0; it < 3; it++) {
+      const t = dir.y !== 0 ? (y - camera.position.y) / dir.y : -1;
+      if (t <= 0) { clear(); return; }
+      point = new THREE.Vector3(
+        camera.position.x + dir.x * t,
+        y,
+        camera.position.z + dir.z * t,
+      );
+      const h = groundHeight(point.x, point.z);
+      if (Math.abs(h - y) < 0.05) break;
+      y = h;
+    }
+    for (const b of list) {
+      const dx = point.x - b.x, dz = point.z - b.z;
+      const c = Math.cos(b.rot), s = Math.sin(b.rot);
+      // inverse of the layout transform (x' = x c + z s, z' = −x s + z c)
+      const lx = dx * c - dz * s;
+      const lz = dx * s + dz * c;
+      if (Math.abs(lx) <= b.ex && Math.abs(lz) <= b.ez) {
+        select({ kind: 'building', entry: b });
+        return;
+      }
+    }
+    clear(); // empty ground click = deselect (same rule as cars)
   }
 
   // --- follow (I3) ---------------------------------------------------------------
@@ -207,6 +286,23 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
       tripEl.textContent = '';
       return;
     }
+    if (sel.kind === 'building') {
+      // M6: flavor stats derived deterministically from the placement seed —
+      // survives growth rebuilds, no live sim state
+      followBtn.style.display = 'none';
+      const b = obj;
+      const st2 = buildingStats(b);
+      const icon = b.kind === 'housing' ? '🏠' : b.kind === 'commercial' ? '🏢' : '🏭';
+      plateEl.textContent = `${icon} ${st2.name}`;
+      typeEl.innerHTML = `${st2.kind[0].toUpperCase() + st2.kind.slice(1)} · ${b.districtName}`;
+      stateEl.textContent = st2.residents > 0
+        ? `Residents: ${st2.residents}`
+        : `Jobs: ${st2.jobs}`;
+      fuelEl.textContent = `${st2.floors} floor${st2.floors > 1 ? 's' : ''} · built ${st2.builtYear} · ${st2.area} m²`;
+      routeEl.textContent = `Footprint ${b.w.toFixed(1)} × ${b.l.toFixed(1)} m`;
+      tripEl.textContent = '';
+      return;
+    }
     if (sel.kind === 'waiting') {
       const w = obj;
       plateEl.textContent = 'WANTS IN';
@@ -257,7 +353,9 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
     const st = getState();
 
     // ring follows the car (rides just above the road ribbon); for a station
-    // it sits at the lot center, scaled up to the lot size
+    // it sits at the lot center, scaled up to the lot size. Buildings use the
+    // footprint mark instead (placed once at select time) — no per-frame work.
+    if (sel.kind === 'building') return;
     const isCar = sel.kind === 'car';
     const x = isCar ? obj.x : (sel.kind === 'station' ? obj.x : obj.vis.x);
     const z = isCar ? obj.z : (sel.kind === 'station' ? obj.z : obj.vis.z);

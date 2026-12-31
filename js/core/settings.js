@@ -12,11 +12,11 @@ export const STORAGE_KEY = 'roadgame.settings.v1';
 
 export const DEFAULTS = {
   gfx: {
-    preset: 'medium',
+    preset: 'high', // today's look: AO on, reflections on, full res (settings.md sketch says Medium; the shipped default is what the game actually looks like — see settings.md §3 note)
     ao: true,          // N8AO postpass (on today)
     waterRefl: true,   // planar mirror pass (on today)
     resScale: 1,       // devicePixelRatio multiplier
-    fogDist: null,     // null = renderer default
+    fogDist: null,     // null = renderer default (3800 m)
   },
   audio: {
     master: 0.7,
@@ -24,6 +24,21 @@ export const DEFAULTS = {
     sfx: 0.8,
   },
 };
+
+// Preset bundles (settings.md §3): each applies its keys, then individual
+// toggles override (and flip `preset` to 'custom'). Medium/High leave the
+// fog at the renderer default.
+export const GFX_PRESETS = {
+  low: { ao: false, waterRefl: false, resScale: 0.75, fogDist: 1600 },
+  medium: { ao: true, waterRefl: false, resScale: 1, fogDist: null },
+  high: { ao: true, waterRefl: true, resScale: 1, fogDist: null },
+};
+
+export function applyPreset(settingsStore, name) {
+  const bundle = GFX_PRESETS[name];
+  if (!bundle) return settingsStore.get();
+  return settingsStore.set('gfx', { ...bundle, preset: name });
+}
 
 const BOUNDS = {
   gfx: { resScale: [0.5, 2], fogDist: [200, 4000] },

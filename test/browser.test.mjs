@@ -842,6 +842,109 @@ try {
   check('reset clears the autosave and boots a fresh city',
     fresh.restored === false && !fresh.saved && fresh.menuHidden);
 
+  // 15. settings dialog (settings.md S1/S2): presets + toggles live-apply to
+  //     the renderer, volumes persist, and the dialog survives a reload round.
+  await page.click('#settingsbtn');
+  await page.waitForSelector('#propdialog', { timeout: 3000 });
+  check('graphics section renders preset chips + toggles',
+    await page.evaluate(() => {
+      const q = (s) => document.querySelector(s);
+      return !!q('#gfx-presets') && q('#gfx-presets .chip.active')?.textContent === 'High'
+        && !!q('#gfx-ao .chip') && !!q('#gfx-refl .chip');
+    }));
+  // Low preset → AO pass leaves the composer chain, mirror camera skips
+  await page.evaluate(() => document.querySelectorAll('#gfx-presets .chip')[0].click());
+  await page.waitForTimeout(150); // composer chain swap
+  check('Low preset live-applies: AO off + reflections off',
+    await page.evaluate(() => {
+      const g = window.__game.settings.get().gfx;
+      const aoOff = !window.__game.composer.passes.some((p) => p.constructor.name === 'N8AOPass');
+      return g.ao === false && g.waterRefl === false && g.resScale === 0.75 && aoOff;
+    }));
+  // manual toggle: water reflections back on, preset flips to custom
+  await page.evaluate(() => document.querySelector('#gfx-refl .chip').click());
+  check('manual toggle flips preset to custom and re-enables reflections',
+    await page.evaluate(() => {
+      const g = window.__game.settings.get().gfx;
+      return g.preset === 'custom' && g.waterRefl === true;
+    }));
+  // persistence: reload, open dialog, values must have survived
+  await page.reload();
+  await page.waitForFunction(() => window.__game?.settings, null, { timeout: 15000 });
+  check('graphics settings survive a reload (custom preset, AO off)',
+    await page.evaluate(() => {
+      const g = window.__game.settings.get().gfx;
+      return g.preset === 'custom' && g.ao === false && g.waterRefl === true;
+    }));
+  await page.evaluate(() => window.__game.settings.set('gfx', { ao: true, waterRefl: true, resScale: 1, fogDist: null, preset: 'high' })); // restore defaults for later runs
+  await page.click('#settingsbtn');
+  await page.waitForSelector('#propdialog', { timeout: 3000 });
+  await page.waitForFunction(() => document.querySelectorAll('#prop-tracks .chip').length >= 8, null, { timeout: 15000 });
+  check('music DJ section lists the tracks with one active',
+    await page.evaluate(() => {
+      const chips = document.querySelectorAll('#prop-tracks .chip');
+      return chips.length >= 8 && !!document.querySelector('#prop-tracks .chip.active');
+    }));
+  await page.keyboard.press('Escape');
+
+  // 16. building inspector (M6, inspector.md I5): click a district building in
+  //     select mode → panel with derived flavor stats; ground click clears.
+  await page.evaluate(() => window.__game.setTimeScale(0)); // freeze traffic for a stable pick
+  await page.click('#toolbar button[data-tool="select"]'); // picking runs in Select mode
+  const bld = await page.evaluate(() => {
+    // cars win the pick contest by design (inspector.md I5), so the test must
+    // target a building whose screen centre is clear of every car's grab
+    // sphere (~60 px max). No traffic trickery — pure geometry choice.
+    const pickables = [
+      ...window.__game.fleet.cars,
+      ...window.__game.dem.waiting.map((w) => w.vis ?? w),
+    ].filter((c) => Number.isFinite(c?.x) && Number.isFinite(c?.z));
+    const list = window.__game.buildings();
+    const rect = document.querySelector('canvas').getBoundingClientRect();
+    const halfH = rect.height / 2;
+    const tanF = Math.tan((window.__game.camera.fov * Math.PI) / 360);
+    const camPos = window.__game.camera.position;
+    let best = null, bestClear = -1;
+    for (const b of list) {
+      const s = window.__game.worldToScreen(b.x, b.z);
+      let minPx = Infinity;
+      for (const c of pickables) {
+        const cs = window.__game.worldToScreen(c.x, c.z);
+        minPx = Math.min(minPx, Math.hypot(cs.x - s.x, cs.y - s.y));
+      }
+      // the real grab sphere of the NEAREST car (same formula as inspector.js)
+      let grab = 10;
+      for (const c of pickables) {
+        const d3 = Math.hypot(c.x - camPos.x, c.z - camPos.z);
+        grab = Math.max(grab, Math.min(Math.max((3.2 * halfH) / (d3 * tanF), 10), 60));
+      }
+      const clear = minPx - grab;
+      if (clear > bestClear) { bestClear = clear; best = b; }
+    }
+    if (!best || bestClear <= 2) return null; // city too crowded — skip cleanly
+    return { x: best.x, z: best.z, kind: best.kind, clearPx: Math.round(bestClear) };
+  });
+  if (bld) {
+    const bScreen = await page.evaluate(({ x, z }) => window.__game.worldToScreen(x, z), bld);
+    await page.mouse.click(bScreen.x, bScreen.y);
+    check('clicking a building opens the inspector panel with flavor stats',
+      await page.evaluate((kind) => {
+        const p = document.getElementById('inspector');
+        if (p.hidden) return false;
+        const text = p.textContent;
+        return /Residents|Jobs/.test(text) && /built \d{4}/.test(text)
+          && new RegExp(kind === 'housing' ? 'Housing' : kind === 'commercial' ? 'Commercial' : 'Industrial', 'i').test(text);
+      }, bld.kind));
+    check('the panel shows the building identity (icon + derived name)',
+      await page.evaluate(() => /^[🏠🏢🏭] /u.test(document.querySelector('#inspector .insp-plate')?.textContent ?? '')));
+    await page.mouse.click(60, 60); // empty ground click → deselect
+    check('ground click closes the building panel',
+      await page.evaluate(() => document.getElementById('inspector').hidden));
+  } else {
+    console.log('  skip  building pick: no screen-clear building right now (crowded city)');
+  }
+  await page.evaluate(() => window.__game.setTimeScale(1));
+
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   check('no browser errors at end', errors.length === 0);
   if (errors.length) errors.forEach((e) => console.error('   ', e));

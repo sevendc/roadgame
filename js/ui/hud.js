@@ -6,6 +6,8 @@ import {
   createToolState, legacyTool, applyLegacyTool, selectCategory,
   selectRoadType, selectLotType, setDrawMode, toggleReplace, replaceTypeOf,
 } from './toolModel.js';
+import { createTech, TECH_NODES } from '../core/tech.js';
+import { openDialog } from './dialog.js';
 
 // short contextual hint line per active tool (replaces the old wall of text)
 const HINTS = {
@@ -45,6 +47,25 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
   const feedbackEl = document.getElementById('feedback');
   const hintEl = document.getElementById('hint');
   const toastEl = document.getElementById('toast');
+
+  // measured HUD slot heights, consumed by css/ui.css: the mobile inspector
+  // bottom-sheets above the tool area and the toast/pause menu clear the
+  // wrapping topbar (ui-overhaul.md §4.3, U4)
+  const rootStyle = document.documentElement.style;
+  const topbarEl = document.getElementById('topbar');
+  const toolAreaEl = document.getElementById('tool-area');
+  function measureSlots() {
+    if (topbarEl) rootStyle.setProperty('--topbar-h', `${topbarEl.offsetHeight}px`);
+    if (toolAreaEl) rootStyle.setProperty('--tool-area-h', `${toolAreaEl.offsetHeight}px`);
+  }
+  if (typeof ResizeObserver !== 'undefined' && topbarEl && toolAreaEl) {
+    const slotRO = new ResizeObserver(measureSlots);
+    slotRO.observe(topbarEl);
+    slotRO.observe(toolAreaEl);
+  } else {
+    window.addEventListener('resize', measureSlots);
+  }
+  measureSlots();
 
   // --- tool state (pure model in js/ui/toolModel.js) --------------------------
   const toolState = createToolState();
@@ -143,6 +164,79 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
   const replaceToggleEl = roadGroup.querySelector('#replace-toggle');
   const roadModesEl = roadGroup.querySelector('#road-modes');
 
+  // --- tech gating (tutorial.md §2 hook, ui-overhaul.md §8) ---------------------
+  // Gated = false in normal play (the tutorial turns it on); the predicate is
+  // the single source of truth for the road/lot lists. Locked cards stay
+  // clickable — the click opens the tech tree focused on that node instead.
+  const tech = createTech();
+
+  function openTechDialog(focusKey = null) {
+    const render = () => {
+      const nodes = TECH_NODES.map((n) => {
+        const owned = !tech.gated || tech.isUnlocked(n.key);
+        const can = tech.canUnlock(n.key) && tech.points >= n.cost;
+        const prereq = !owned && !tech.canUnlock(n.key) && n.prereq
+          ? TECH_NODES.find((x) => x.key === n.prereq)?.label
+          : null;
+        const action = owned
+          ? `<span class="tech-free">yours</span>`
+          : prereq
+            ? `<span class="tech-free">needs ${prereq}</span>`
+            : `<button class="tech-unlock" data-unlock="${n.key}" ${can ? '' : 'disabled'}>Unlock (1 pt)</button>`;
+        return `<div class="tech-node${n.key === focusKey ? ' focus' : ''}" data-key="${n.key}">
+          <span class="tech-icon">${n.icon}</span>
+          <div class="tech-info"><b>${n.label}</b><span>${n.desc}</span></div>
+          ${action}
+        </div>`;
+      }).join('');
+      return `
+        <div class="tech-points">Unlock points: <b>${tech.points}</b> — earned from city milestones</div>
+        <div class="tech-free">Free from the start: 🟫 Dirt road · ⛔ Bulldoze</div>
+        ${nodes}
+        <div class="tech-note">Pick a direction — points are scarcer than the tree. Milestones land with the tutorial.</div>`;
+    };
+    let inst = null;
+    const wire = () => {
+      for (const b of inst.body.querySelectorAll('button[data-unlock]')) {
+        b.addEventListener('click', () => {
+          const key = b.dataset.unlock;
+          if (tech.unlock(key)) {
+            const n = tech.nodeOf(key);
+            toast(`${n.label} unlocked — ${n.desc}`, false);
+            applyGating();
+            inst.body.innerHTML = render();
+            wire();
+          }
+        });
+      }
+    };
+    inst = openDialog({
+      id: 'techdialog',
+      title: '🌱 Unlocks',
+      content: render(),
+      onClose: () => { inst = null; },
+    });
+    wire();
+    applyGating(); // reflect the current state on the tray too
+  }
+
+  // re-apply the locked state to the tray (gating flag flips / unlocks happen)
+  function applyGating() {
+    const g = tech.gated;
+    const lock = (btn, key) => btn.classList.toggle('locked', g && !tech.isUnlocked(key));
+    for (const btn of roadCards.querySelectorAll('button[data-road]')) lock(btn, btn.dataset.road);
+    for (const btn of lotCards.querySelectorAll('button[data-lot]')) lock(btn, btn.dataset.lot);
+    for (const btn of roadModesEl.querySelectorAll('button[data-mode]')) {
+      if (btn.dataset.mode === 'curve') lock(btn, 'curve');
+    }
+    lock(replaceToggleEl, 'replace');
+    const techBtn = document.getElementById('techbtn');
+    techBtn?.classList.toggle('has-points', tech.points > 0);
+  }
+
+  const techBtnEl = document.getElementById('techbtn');
+  techBtnEl?.addEventListener('click', () => openTechDialog());
+
   // --- tool interactions ------------------------------------------------------
   const setCategory = (cat) => { selectCategory(toolState, cat); syncUI(); };
   const setRoad = (key) => { selectRoadType(toolState, key); syncUI(); };
@@ -164,17 +258,24 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
   });
   roadCards.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-road]');
-    if (btn) setRoad(btn.dataset.road);
+    if (!btn) return;
+    if (btn.classList.contains('locked')) { openTechDialog(btn.dataset.road); return; }
+    setRoad(btn.dataset.road);
   });
   lotCards.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-lot]');
-    if (btn) setLot(btn.dataset.lot);
+    if (!btn) return;
+    if (btn.classList.contains('locked')) { openTechDialog(btn.dataset.lot); return; }
+    setLot(btn.dataset.lot);
   });
   roadModesEl.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-mode]');
-    if (btn) setMode(btn.dataset.mode);
+    if (!btn) return;
+    if (btn.classList.contains('locked')) { openTechDialog('curve'); return; }
+    setMode(btn.dataset.mode);
   });
   replaceToggleEl.addEventListener('click', () => {
+    if (replaceToggleEl.classList.contains('locked')) { openTechDialog('replace'); return; }
     toggleReplace(toolState);
     syncUI();
   });
@@ -192,11 +293,14 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
     const t = legacyTool(toolState);
     const cat = toolState.category;
     const tb = t === 'bulldoze' ? 'bulldoze' : t === 'select' ? 'select' : 'build';
+    const pressed = (el, on) => el.setAttribute('aria-pressed', on ? 'true' : 'false');
 
     // dock category highlight
     for (const btn of toolbar.querySelectorAll('button[data-cat]')) {
       const c = btn.dataset.cat;
-      btn.classList.toggle('active', c === cat);
+      const on = c === cat;
+      btn.classList.toggle('active', on);
+      pressed(btn, on);
     }
     // tray visibility
     trayEl.hidden = !(cat === 'road' || cat === 'lot');
@@ -204,17 +308,24 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
     lotGroup.hidden = cat !== 'lot';
     // road cards / modes / replace toggle
     for (const btn of roadCards.querySelectorAll('button[data-road]')) {
-      btn.classList.toggle('active', cat === 'road' && toolState.roadType === btn.dataset.road);
+      const on = cat === 'road' && toolState.roadType === btn.dataset.road;
+      btn.classList.toggle('active', on);
+      pressed(btn, on);
     }
     for (const btn of roadModesEl.querySelectorAll('button[data-mode]')) {
-      btn.classList.toggle('active', toolState.drawMode === btn.dataset.mode);
+      const on = toolState.drawMode === btn.dataset.mode;
+      btn.classList.toggle('active', on);
+      pressed(btn, on);
       btn.disabled = toolState.action === 'replace';
     }
     replaceToggleEl.classList.toggle('active', toolState.action === 'replace');
+    pressed(replaceToggleEl, toolState.action === 'replace');
     trayTitle.textContent = toolState.action === 'replace' ? 'Replace with' : 'Build road';
     // lot cards
     for (const btn of lotCards.querySelectorAll('button[data-lot]')) {
-      btn.classList.toggle('active', cat === 'lot' && toolState.lotType === btn.dataset.lot);
+      const on = cat === 'lot' && toolState.lotType === btn.dataset.lot;
+      btn.classList.toggle('active', on);
+      pressed(btn, on);
     }
 
     setCost(null);
@@ -222,6 +333,7 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
     document.body.classList.toggle('building', tb === 'build');
     document.body.classList.toggle('replacing', t === 'replace');
     document.body.classList.toggle('tray-open', !trayEl.hidden);
+    applyGating();
     onToolChange?.(t);
   }
 
@@ -237,14 +349,20 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
   }
 
   function toast(msg, isError = true) {
-    toastEl.textContent = msg;
-    toastEl.classList.toggle('error', isError);
-    toastEl.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+    // toast stack (ui-overhaul.md §6, U5): max 3 visible, newest last, events
+    // only — live validation still goes through the #feedback cost chip
+    const item = document.createElement('div');
+    item.className = `toast-item ${isError ? 'error' : 'info'}`;
+    item.textContent = msg;
+    toastEl.appendChild(item);
+    while (toastEl.children.length > 3) toastEl.firstChild.remove();
+    requestAnimationFrame(() => item.classList.add('show'));
+    setTimeout(() => {
+      item.classList.remove('show');
+      setTimeout(() => item.remove(), 260);
+    }, 2600);
     onToast?.(msg, isError); // SFX hook (settings.md S2): the toast blip
   }
-  let toastTimer = null;
 
   function update(s) {
     stats.budget.textContent = `$${Math.floor(s.budget).toLocaleString()}`;
@@ -279,7 +397,9 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
   function setSpeed(s) {
     speed = s;
     for (const btn of timectl.querySelectorAll('button[data-speed]')) {
-      btn.classList.toggle('active', Number(btn.dataset.speed) === s);
+      const on = Number(btn.dataset.speed) === s;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     if (pauseMenu) pauseMenu.hidden = s !== 0;
     onSpeedChange?.(s);
@@ -296,6 +416,7 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
   return {
     update, toast, setTool, setCost, setBuildActions, setResetAction, setSpeed,
     setDepotUnlocked, setReplaceType,
+    tech, applyGating, openTechDialog,
     get replaceType() { return replaceTypeOf(toolState); },
     get toolState() { return toolState; },
     get tool() { return legacyTool(toolState); },

@@ -219,11 +219,13 @@ export function createInspector({ scene, camera, domElement, getState, camRig })
   const panel = document.createElement('div');
   panel.id = 'inspector';
   panel.hidden = true;
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', 'Inspector');
   panel.innerHTML = `
     <div class="insp-head">
       <span class="insp-plate"></span>
       <button class="insp-follow" title="Follow this car with the camera">⟳ Follow</button>
-      <button class="insp-close" title="Close (Esc)">×</button>
+      <button class="insp-close" title="Close (Esc)" aria-label="Close inspector">×</button>
     </div>
     <div class="insp-type"></div>
     <div class="insp-state"></div>

@@ -55,8 +55,8 @@ export function createService(rng = Math.random) {
 }
 
 // lot half-extents for the obstacle check (the 19 × 14 m lot + margin)
-const FOOT_EX = 10.5;
-const FOOT_EZ = 8.5;
+export const FOOT_EX = 10.5;
+export const FOOT_EZ = 8.5;
 
 // --- lot geometry -------------------------------------------------------------
 
@@ -70,7 +70,7 @@ const LOT_WAIT = { x: 0, z: 6.4 };
 
 // local axes of a station's lot in world space (derived from the driveway
 // anchor — matches stations.js `rotation.y = atan2(dx, dz)`)
-function lotBasis(st) {
+export function lotBasis(st) {
   const dx = st.anchorPt.x - st.x, dz = st.anchorPt.z - st.z;
   const d = Math.hypot(dx, dz) || 1;
   const zx = dx / d, zz = dz / d;        // local +z in world (toward the street)

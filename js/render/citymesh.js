@@ -97,6 +97,9 @@ export function createCityScene(scene, districts) {
   // district zones (translucent patches that follow the terrain surface) —
   // rebuilt whenever districts grow (G2) or the ground is re-displaced
   const zoneParts = [];
+  // layer visibility (ui-overhaul.md §7, U6): the flags survive refreshDistricts
+  // rebuilds — buildZones re-applies them to every new mesh
+  const layerVis = { zones: true, labels: true };
   function buildZones(ds) {
     for (const d of ds.list) {
       // translucent zone patches follow the OWNED cells only (a multi-cell
@@ -122,6 +125,8 @@ export function createCityScene(scene, districts) {
         geo.computeVertexNormals();
         const zone = new THREE.Mesh(geo, zoneMat);
         zone.position.set(zx, 0, zz);
+        zone.userData.layer = 'zones';
+        zone.visible = layerVis.zones;
         scene.add(zone);
         zones.push(zone);
       }
@@ -130,6 +135,8 @@ export function createCityScene(scene, districts) {
       const labelCx = cells.length ? cx / cells.length : (d.rect.minX + d.rect.maxX) / 2;
       const labelCz = cells.length ? cz / cells.length : (d.rect.minZ + d.rect.maxZ) / 2;
       const label = makeDistrictLabel(d.name);
+      label.sprite.userData.layer = 'labels';
+      label.sprite.visible = layerVis.labels;
       // floating billboard over the district centre, clear of the tallest
       // buildings (mid-air, not hugging the edge at ground level)
       const labelY = groundHeight(labelCx, labelCz) + 26;
@@ -206,6 +213,16 @@ export function createCityScene(scene, districts) {
     refreshDistricts,
     updateBars,
     pickZone,
+    // layer toggles (ui-overhaul.md §7, U6): flips every zone patch / label
+    // sprite; refreshDistricts re-applies the flags to rebuilt meshes
+    setZonesVisible(on) {
+      layerVis.zones = !!on;
+      for (const p of zoneParts) for (const z of p.zones) z.visible = layerVis.zones;
+    },
+    setLabelsVisible(on) {
+      layerVis.labels = !!on;
+      for (const p of zoneParts) p.label.sprite.visible = layerVis.labels;
+    },
   };
 }
 

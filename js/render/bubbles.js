@@ -256,6 +256,13 @@ export function createBubbles(scene) {
   }
 
   let lastT = 0;
+  let enabled = true; // layers toggle (ui-overhaul.md §7): off = pool fully hidden
+
+  function setEnabled(on) {
+    enabled = !!on;
+    if (enabled) return;
+    for (const s of pool) { s.on = false; s.sprite.visible = false; }
+  }
 
   // desired: [{ kind, x, y, z }] — greedy-match to sprites of the same kind
   // that are already nearby, so bubbles don't teleport between cars
@@ -298,7 +305,9 @@ export function createBubbles(scene) {
     s.x = d.x; s.y = d.y; s.z = d.z;
   }
 
-  function sync(fleet, waitingCars, simT) {    const dt = Math.max(0, Math.min(0.25, simT - lastT));
+  function sync(fleet, waitingCars, simT) {
+    if (!enabled) { for (const s of pool) { s.on = false; s.sprite.visible = false; } return; }
+    const dt = Math.max(0, Math.min(0.25, simT - lastT));
     lastT = simT;
 
     // collect desired bubbles; anger first (priority under the global cap)
@@ -338,5 +347,5 @@ export function createBubbles(scene) {
     }
   }
 
-  return { sync, activeCount: () => pool.filter((s) => s.sprite.visible).length };
+  return { sync, setEnabled, activeCount: () => pool.filter((s) => s.sprite.visible).length };
 }

@@ -8,7 +8,7 @@
 > readable map overlays — but adapts them to Road Planner's small DOM HUD and
 > mobile-first layout.
 
-Status: **U0–U3 implemented (2026-12-30)** · U4+ planned · Created 2026-12-30 · Related plans:
+Status: **U0–U6 implemented (2026-12-31)** · Created 2026-12-30 · Related plans:
 [plan.md](plan.md) M7, [tutorial.md](tutorial.md), [settings.md](settings.md),
 [inspector.md](inspector.md), [growth.md](growth.md).
 
@@ -520,25 +520,110 @@ Constraints to preserve:
   panel area.
 - Optional: global undo stack for build/bulldoze/replace; buildbar Undo uses it.
 
-### U4 — Responsive/touch pass + accessibility
+### U4 — Responsive/touch pass + accessibility *(done 2026-12-31)*
 - Compact topbar, horizontally scrollable road tray, bottom-sheet inspector,
-  touch zone tip.
-- Focus-visible states, aria-pressed on tool buttons, `role=status` for
-  toast/feedback.
-- Acceptance matrix (see §12) with zero overlaps and no clipped text.
+  touch zone tip; focus-visible states, `aria-pressed` on tool buttons,
+  `role=status` for toast/feedback.
+- **Measured slots**: hud.js publishes `--topbar-h` / `--tool-area-h`
+  (ResizeObserver on `#topbar`/`#tool-area`) — the mobile toast/pause menu
+  clear the *wrapping* topbar with it and the inspector bottom-sheets above
+  the tool area with it, so no fixed pixel guesses.
+- **Breakpoints**: ≤1024 tablet (compact topbar, scrollable `.card-row`,
+  40px cards), ≤720 phone (everything from before + ≥40px touch targets on
+  dock/tray/buildbar, inspector as bottom sheet), and a landscape-phone rule
+  `(max-width: 920px) and (max-height: 500px)` — the 844×390 acceptance row
+  was unreachable with a width-only query (one-row dock, one-row topbar,
+  right-side inspector, tags hidden on road cards).
+- **Touch zone tip** (zoneTip.js): tapping a district pins the chip
+  top-center (clear of the measured topbar + toast slot); tapping the same
+  district or empty ground dismisses; tool changes unpin (main.js
+  onToolChange → `zoneTip.hide()`, forward-declared before createHUD to dodge
+  the TDZ at boot).
+- **A11y**: `aria-pressed` mirrors `.active` on dock buttons, road/lot cards,
+  Straight/Curve modes, the Replace toggle and the speed buttons;
+  `role="status"` on `#toast` + `#feedback`; `role="dialog"` + labels on the
+  inspector and properties panels; `prefers-reduced-motion` kills the
+  transitions.
+- **Tests**: browser.test.mjs §17 — pairwise bounding-box overlap check of
+  the fixed slots at 1280×800 *and* 390×844 (idle / roads tray / car
+  inspector states), tray scrollability, ≥40px touch targets, aria-pressed +
+  live-region assertions, Esc-returns-to-Select. `test/shot-ui.mjs` captures
+  the remaining §12 viewports (1920×1080, 768×1024, 844×390). Note: a fresh
+  boot starts in build mode (`hud.setTool('street')`) — tests must select
+  Select before clicking Roads.
 
-### U5 — Shared dialog system + settings/tech-tree/tutorial hooks
-- `js/ui/dialog.js`; migrate share modal + pause menu.
-- Topbar `⚙` (settings.md S1) and `🌱` (tutorial.md tech tree) buttons;
-  lock badges on road cards; Replace can be gated by a single
-  `tech.isUnlocked('replace')`.
-- Tutorial card slot above feedback strip; milestone toasts feed the toast
-  stack.
+### U5 — Shared dialog system + settings/tech-tree/tutorial hooks *(done 2026-12-31)*
+- **`js/ui/dialog.js`**: one backdrop + one dialog at a time (§4.3), Esc / ✕ /
+  click-backdrop close, basic focus trap + focus restore, `aria-modal`, and
+  capture-phase keydown isolation — buildtools/inspector/Space hotkeys never
+  fire underneath an open dialog (typing in the share textarea still works:
+  swallowing propagation never calls preventDefault).
+- **Migrations**: the share fallback dialog and the ⚙ Properties panel render
+  in the shell now (ids `#sharemodal` / `#propdialog` land on the backdrop, so
+  all descendant CSS selectors and tests keep working; properties dropped its
+  own title row + Esc handler). The pause overlay became a compact
+  "PAUSED · Reset" pill anchored under the time controls (§8); `#pausemenu` /
+  `#resetbtn` ids unchanged.
+- **Toast stack**: `#toast` is a stack now — max 3 visible, newest last,
+  `info` / `error` variants, auto-expire ~2.6 s; `hud.toast(msg, isError)`
+  API unchanged so every existing call site (buildtools, growth events,
+  share copy) feeds the stack. Live validation still goes to the cost chip.
+- **Tech-tree hook** (`js/core/tech.js`, tutorial.md M1 core — pure, Node-
+  tested in `test/tech.test.mjs`): `{ points, unlocked, chosenOrder }` +
+  `isUnlocked(key)` + `gated` flag (defaults OFF; only the future tutorial
+  turns it on, so normal play and existing suites are untouched). hud.js
+  reads the predicate for road/lot cards, the Curve mode and the Replace
+  toggle: locked cards dim + 🔒 and clicking one opens the 🌱 tree focused on
+  that node; unlocking re-enables instantly (`hud.applyGating()`). The 🌱
+  topbar button opens the tree dialog (badge when points are available).
+  Node cards: icon + one-liner + "Unlock (1 pt)" / "needs X first"; free
+  tools listed as yours; prereqs are the spine (street → avenue → highway;
+  curve/oneway/replace need street; station independent).
+- **Tutorial card slot**: `#tutorial` reserved above the feedback strip
+  (hidden until tutorial.md's engine lands).
+- **Tests**: browser.test.mjs §18 (stack cap + variants + order, aria-modal,
+  backdrop-click close, gating off → no locks, gating on → locks with free
+  dirt, locked-card click opens the tree focused, unlock re-enables, Esc
+  closes only the dialog). `test/tech.test.mjs` added to `npm test` (gating
+  defaults, spend/prereq rejection, JSON round-trip).
+- Note for tests: a fresh boot starts in build mode — click Select before
+  Roads. The tech dialog snapshot is taken at open (no milestone events yet);
+  re-open it after earning a point.
 
-### U6 — Layers / info views + polish
-- Layers button/popover with district zones, labels/bars, demand bubbles,
-  congestion heatmap (`edge.cong`), fuel/service highlights.
-- Optional UI hide / screenshot mode; help overlay with full keybindings.
+### U6 — Layers / info views + polish *(done 2026-12-31)*
+- **👁 Layers popover** (`js/ui/layers.js`): five session-only toggles wired
+  to renderer hooks — District zones + Labels & growth bars
+  (`citymesh.setZonesVisible/setLabelsVisible`, flags survive
+  `refreshDistricts` rebuilds via tagged meshes), Demand bubbles
+  (`bubbles.setEnabled` fully hides the sprite pool), **Traffic congestion**
+  and **Fuel & service** (both default off). Anchored under the measured
+  topbar height, click-outside/Esc closes (Esc capture-phase stops
+  propagation so buildtools never sees it), rows carry `aria-pressed`.
+- **Congestion heatmap** (`js/render/congestion.js`): one translucent band per
+  edge *direction* riding lane 0 between the junction pads, vertex-colored
+  green→amber→red by the live `edge.cong` EMA. Band topology rebuilds only
+  with the network (rebuildNetwork / onGrow / onBud hooks, re-sampling
+  terrain heights); colors refresh in place every 0.5 s (attribute update,
+  no geometry churn). Pure parts (`congColor`, `slicePath`,
+  `congestionStrips`) are Node-tested in `test/congestion.test.mjs`.
+- **Fuel & service highlights** (`js/render/fuelLayer.js`): a soft oriented
+  quad per station/depot lot (amber fuel / teal depot) using the lot basis
+  from `service.js` (`lotBasis` + `FOOT_EX/EZ` now exported). Rebuilds
+  lazily in `tick()` when the registry moves — one call per frame, no extra
+  wiring in placement/bulldoze paths.
+- **Help overlay**: topbar `?` opens a keybindings dialog on the shared
+  shell (camera / tools / simulation groups, `.kbd` keycap styling — new
+  shared class per §9).
+- **UI hide / screenshot mode**: `H` toggles `body.ui-hidden`
+  (`#hud` visibility), toast explains it; `H` or `Esc` restores. While a
+  dialog is open the dialog shell swallows both, so a modal can't be
+  hidden under.
+- **Tests**: browser.test.mjs §19 (bands built for the network, defaults,
+  zone/bubble/congestion toggles verify tagged-mesh visibility in the live
+  scene, fuel layer empty without stations, help dialog rows + Esc, H/Esc
+  hide cycle). `npm test` chain includes `congestion.test.mjs`.
+
+*(U0–U6 complete — the overhaul is done; future UI work is feature-driven.)*
 
 ---
 

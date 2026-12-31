@@ -692,9 +692,10 @@ try {
     // roads attach to SEPARATE district components, so the car must be one
     // that can actually route to the station; headless runs the sim below
     // real time — run at 4× and poll generously.
-    const fuelCarId = await page.evaluate(async () => {
+    const fuelCar = await page.evaluate(async () => {
       const g = window.__game;
       const { findRoute } = await import('./js/core/pathfinding.js');
+      const { REFUEL_FEE } = await import('./js/core/service.js');
       const st0 = g.service.stations[g.service.stations.length - 1];
       const anchorKey = g.net.anchors.get(st0.name)[0];
       const car = g.fleet.cars.find((c) => {
@@ -704,7 +705,9 @@ try {
       });
       car.fuel = 0.24; // below FUEL_LOW, enough range to reach the station
       g.setTimeScale(4);
-      return car.id;
+      // the fee is flat per vehicle type (EVs charge for 6, trucks pay 24) —
+      // assert against the picked car's own rate, not a hardcoded 10
+      return { id: car.id, fee: REFUEL_FEE[car.type] ?? 10 };
     });
     let parked = false, refueled = false, feeSeen = false;
     for (let i = 0; i < 90; i++) {
@@ -717,7 +720,7 @@ try {
           mode: car.mode, fuelStop: car.fuelStop, fuel: car.fuel,
           fee: g.econ.fuelEarned, stranded: car.mode === 'stranded',
         };
-      }, fuelCarId);
+      }, fuelCar.id);
       if (st.gone || st.stranded) break;
       if (st.fuelStop && (st.mode === 'refuel' || st.mode === 'parked') && !parked) {
         parked = true;
@@ -728,7 +731,7 @@ try {
           const car = g.fleet.byId.get(id);
           g.controls.target.set(car.x, 2, car.z);
           g.camera.position.set(car.x + 20, 14, car.z + 24);
-        }, fuelCarId);
+        }, fuelCar.id);
         await page.waitForTimeout(500);
         await page.screenshot({ path: 'test/shots/11b-pumping.png' });
       }
@@ -741,10 +744,10 @@ try {
       const g = window.__game;
       const car = g.fleet.byId.get(id);
       return { fuel: car?.fuel ?? 0, fee: g.econ.fuelEarned, stop: car?.fuelStop ?? null };
-    }, fuelCarId);
+    }, fuelCar.id);
     check('the car refuelled at the station (tank full, stop released)',
       parked && refueled && finalFuel.fuel > 0.9);
-    check('the refuel fee was credited (fuel income)', feeSeen && finalFuel.fee >= 10);
+    check('the refuel fee was credited (fuel income)', feeSeen && finalFuel.fee >= fuelCar.fee);
 
     // select the station with the Select tool (owner request): the panel shows
     // its service stats — customers served, money made, customers/hour
@@ -944,6 +947,231 @@ try {
     console.log('  skip  building pick: no screen-clear building right now (crowded city)');
   }
   await page.evaluate(() => window.__game.setTimeScale(1));
+
+  // 17. U4 (ui-overhaul.md §11/§12): fixed HUD slots must never overlap at any
+  //     viewport, and tool controls must expose their state to assistive tech.
+  const overlapPairs = async (p) => p.evaluate(() => {
+    const ids = ['topbar', 'toast', 'pausemenu', 'inspector', 'tool-tray', 'feedback', 'toolbar'];
+    const rects = ids
+      .map((id) => document.getElementById(id))
+      .filter((el) => el && !el.hidden && el.getBoundingClientRect().width > 0)
+      .map((el) => ({ id: el.id, r: el.getBoundingClientRect() }));
+    const bad = [];
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i].r, b = rects[j].r;
+        const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (x > 2 && y > 2) bad.push(`${rects[i].id}×${rects[j].id}`);
+      }
+    }
+    return bad;
+  });
+  // a driving car whose screen position is clear of the HUD panels
+  const pickCarPoint = (p) => p.evaluate(() => {
+    const blocked = [...document.querySelectorAll('#topbar, #tool-area, #inspector, #toast')]
+      .filter((el) => !el.hidden)
+      .map((el) => el.getBoundingClientRect());
+    const hitsHud = (x, y) => blocked.some((r) =>
+      x >= r.left - 4 && x <= r.right + 4 && y >= r.top - 4 && y <= r.bottom + 4);
+    for (const c of window.__game.fleet.cars) {
+      if (!Number.isFinite(c.x) || !Number.isFinite(c.z)) continue;
+      const s = window.__game.worldToScreen(c.x, c.z);
+      if (s.x < 10 || s.y < 10 || s.x > innerWidth - 10 || s.y > innerHeight - 10) continue;
+      if (hitsHud(s.x, s.y)) continue;
+      return { x: s.x, y: s.y };
+    }
+    return null;
+  });
+
+  // desktop 1280×800: idle, roads tray, car inspector
+  check('desktop idle: no overlapping fixed slots', (await overlapPairs(page)).length === 0);
+  await page.click('#toolbar button[data-cat="road"]');
+  check('desktop roads tray: no overlapping fixed slots', (await overlapPairs(page)).length === 0);
+  const a11y = await page.evaluate(() => ({
+    dockRoad: document.querySelector('#toolbar button[data-cat="road"]')?.getAttribute('aria-pressed'),
+    dockSelect: document.querySelector('#toolbar button[data-cat="select"]')?.getAttribute('aria-pressed'),
+    activeCard: document.querySelector('#road-cards button.active')?.getAttribute('aria-pressed'),
+    toastRole: document.getElementById('toast')?.getAttribute('role'),
+    feedbackRole: document.getElementById('feedback')?.getAttribute('role'),
+    speedActive: document.querySelector('#timectl button[data-speed="1"]')?.getAttribute('aria-pressed'),
+  }));
+  check('tool buttons carry aria-pressed + toast/feedback are live regions',
+    a11y.dockRoad === 'true' && a11y.dockSelect === 'false' && a11y.activeCard === 'true'
+    && a11y.toastRole === 'status' && a11y.feedbackRole === 'status' && a11y.speedActive === 'true');
+  await page.keyboard.press('Escape'); // Esc returns to Select (U3/U4 grammar)
+  check('Esc returns to Select (dock button active again)', await page.evaluate(() =>
+    document.querySelector('#toolbar button[data-cat="select"]')?.classList.contains('active') === true));
+  const dcar = await pickCarPoint(page);
+  if (dcar) {
+    await page.mouse.click(dcar.x, dcar.y);
+    check('desktop car inspector: no overlapping fixed slots',
+      await page.evaluate(() => !document.getElementById('inspector').hidden)
+      && (await overlapPairs(page)).length === 0);
+    await page.keyboard.press('Escape'); // closes the panel (not following)
+  } else {
+    console.log('  skip  desktop inspector overlap: no clear car right now');
+  }
+
+  // mobile 390×844: compact topbar, bottom-sheet inspector, scrollable tray
+  const mpage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  mpage.on('console', (msg) => { if (msg.type() === 'error') errors.push('mobile console: ' + msg.text()); });
+  mpage.on('pageerror', (err) => errors.push('mobile pageerror: ' + err.message));
+  mpage.on('requestfailed', (req) => errors.push('mobile requestfailed: ' + req.url()));
+  await mpage.goto(`http://localhost:${PORT}/?seed=12345`, { waitUntil: 'networkidle' });
+  await mpage.waitForTimeout(2500);
+  await mpage.click('#toolbar button[data-tool="select"]'); // a fresh boot starts in build mode
+  check('mobile 390×844: game booted', await mpage.evaluate(() => !!window.__game));
+  check('mobile idle: no overlapping fixed slots', (await overlapPairs(mpage)).length === 0);
+  await mpage.click('#toolbar button[data-cat="road"]');
+  check('mobile roads tray: no overlapping fixed slots', (await overlapPairs(mpage)).length === 0);
+  check('mobile road tray scrolls horizontally', await mpage.evaluate(() => {
+    const row = document.getElementById('road-cards');
+    return row.scrollWidth > row.clientWidth + 4 && getComputedStyle(row).overflowX === 'auto';
+  }));
+  check('mobile touch targets ≥ 40px', await mpage.evaluate(() => {
+    const els = [...document.querySelectorAll('#toolbar button, #road-cards .tool-card')];
+    return els.length > 0 && els.every((el) => el.getBoundingClientRect().height >= 39.5);
+  }));
+  await mpage.keyboard.press('Escape'); // back to Select so the pick lands
+  const mcar = await pickCarPoint(mpage);
+  if (mcar) {
+    await mpage.mouse.click(mcar.x, mcar.y);
+    check('mobile inspector opens as a bottom sheet above the tool area', await mpage.evaluate(() => {
+      const p = document.getElementById('inspector');
+      if (p.hidden) return false;
+      const pr = p.getBoundingClientRect();
+      const tr = document.getElementById('tool-area').getBoundingClientRect();
+      return pr.bottom <= tr.top + 2 && pr.width > 300;
+    }));
+    check('mobile inspector: no overlapping fixed slots', (await overlapPairs(mpage)).length === 0);
+  } else {
+    console.log('  skip  mobile inspector pick: no clear car right now');
+  }
+  await mpage.close();
+
+  // 18. U5 (ui-overhaul.md §8/§11): shared dialog shell, toast stack, tech hook
+  // toast stack: max 3 items, newest last, error variant preserved
+  await page.evaluate(() => {
+    const h = window.__game.hud;
+    h.toast('stack one', false);
+    h.toast('stack two', false);
+    h.toast('stack three', false);
+    h.toast('stack four', true);
+  });
+  check('toast stack holds at most 3 items', await page.evaluate(() =>
+    document.querySelectorAll('#toast .toast-item').length === 3));
+  check('newest toast is last and keeps its variant', await page.evaluate(() => {
+    const items = [...document.querySelectorAll('#toast .toast-item')];
+    const last = items[items.length - 1];
+    return items[0].textContent === 'stack two' && last.textContent === 'stack four'
+      && last.classList.contains('error');
+  }));
+
+  // dialog shell: backdrop click closes (Esc close is covered by the ⚙ test)
+  await page.click('#settingsbtn');
+  await page.waitForSelector('#propdialog', { timeout: 3000 });
+  check('dialog shell marks itself aria-modal', await page.evaluate(() =>
+    document.querySelector('#propdialog .dialog')?.getAttribute('aria-modal') === 'true'));
+  await page.mouse.click(5, 5); // backdrop, far from the centered dialog
+  check('clicking the dialog backdrop closes it', await page.evaluate(() =>
+    document.getElementById('propdialog') === null));
+
+  // tech-tree hook: gating off → all cards usable (normal play unaffected)
+  check('tech gating off: no locked cards', await page.evaluate(() =>
+    document.querySelectorAll('#road-cards .tool-card.locked').length === 0
+      && !window.__game.hud.tech.gated));
+  // gating on → locked cards with 🔒, dirt stays free; a locked card click
+  // opens the tech tree focused on that node instead of selecting the tool
+  await page.click('#toolbar button[data-cat="road"]');
+  const gate = await page.evaluate(() => {
+    const t = window.__game.hud.tech;
+    t.gated = true;
+    window.__game.hud.applyGating();
+    return {
+      locked: document.querySelectorAll('#road-cards .tool-card.locked').length,
+      dirtFree: !document.querySelector('#road-cards button[data-road="dirt"]').classList.contains('locked'),
+      curveLocked: document.querySelector('#road-modes button[data-mode="curve"]').classList.contains('locked'),
+    };
+  });
+  check('tech gating: cards lock, dirt stays free, curve mode locks',
+    gate.locked > 0 && gate.dirtFree && gate.curveLocked);
+  await page.click('#road-cards button[data-road="avenue"]');
+  await page.waitForSelector('#techdialog', { timeout: 3000 });
+  check('locked card opens the tech tree on that node', await page.evaluate(() =>
+    document.querySelector('#techdialog .tech-node[data-key="avenue"]')?.classList.contains('focus') === true));
+  await page.keyboard.press('Escape');
+  // the panel snapshot is taken at open (no milestone events exist yet), so a
+  // point earned mid-session is spent from a freshly opened tree
+  await page.evaluate(() => window.__game.hud.tech.grantPoints(1));
+  await page.click('#road-cards button[data-road="avenue"]'); // reopen, still focused
+  await page.waitForSelector('#techdialog', { timeout: 3000 });
+  await page.click('#techdialog .tech-node[data-key="street"] .tech-unlock');
+  check('unlocking from the tree re-enables the card', await page.evaluate(() => {
+    const t = window.__game.hud.tech;
+    return t.points === 0 && t.isUnlocked('street')
+      && !document.querySelector('#road-cards button[data-road="street"]').classList.contains('locked');
+  }));
+  await page.keyboard.press('Escape'); // dialog shell swallows it, closes only itself
+  await page.evaluate(() => {
+    const t = window.__game.hud.tech;
+    t.gated = false; // back to normal play (everything usable)
+    window.__game.hud.applyGating();
+  });
+  check('tech dialog closed by Esc, tray state intact', await page.evaluate(() =>
+    document.getElementById('techdialog') === null
+      && document.querySelectorAll('#road-cards .tool-card.locked').length === 0));
+
+  // 19. U6 (ui-overhaul.md §7/§11): map layers, help dialog, UI-hide mode
+  // congestion layer is built for the whole network and colored live
+  check('congestion layer built (one band per direction)', await page.evaluate(() =>
+    window.__game.congLayer.built > 20));
+  check('layers default: zones/labels/bubbles on, congestion/fuel off', await page.evaluate(() => {
+    const s = window.__game.layers.state;
+    return s.zones === true && s.labels === true && s.bubbles === true
+      && s.congestion === false && s.fuel === false;
+  }));
+  // zone toggle actually hides the tagged meshes
+  const countVisible = (tag) => page.evaluate((t) => {
+    let n = 0;
+    window.__game.scene.traverse((o) => { if (o.userData?.layer === t && o.visible) n++; });
+    return n;
+  }, tag);
+  const zonesBefore = await countVisible('zones');
+  await page.evaluate(() => window.__game.layers.set('zones', false));
+  check('zone layer off hides the patches', zonesBefore > 0 && (await countVisible('zones')) === 0);
+  await page.evaluate(() => window.__game.layers.set('zones', true));
+  check('zone layer back on restores the patches', (await countVisible('zones')) === zonesBefore);
+  // bubbles off: the pool fully hides
+  await page.evaluate(() => window.__game.layers.set('bubbles', false));
+  check('bubble layer off hides the pool', await page.evaluate(() =>
+    window.__game.bubbles.activeCount() === 0));
+  await page.evaluate(() => window.__game.layers.set('bubbles', true));
+  // congestion on: the overlay becomes visible
+  await page.evaluate(() => window.__game.layers.set('congestion', true));
+  check('congestion layer on shows the overlay', (await countVisible('congestion')) > 0);
+  // fuel layer: place a station, the highlight follows (layer must be on)
+  await page.evaluate(() => window.__game.layers.set('fuel', true));
+  check('fuel layer has no highlights without stations', (await countVisible('fuel')) === 0);
+  await page.evaluate(() => window.__game.congLayer.refresh(window.__game.graph));
+
+  // help dialog (shared shell): opens, closes with Esc
+  await page.click('#helpbtn');
+  await page.waitForSelector('#helpdialog', { timeout: 3000 });
+  check('help dialog lists keybindings', await page.evaluate(() =>
+    document.querySelectorAll('#helpdialog .help-row').length >= 10));
+  await page.keyboard.press('Escape');
+  check('help dialog closes with Esc', await page.evaluate(() =>
+    document.getElementById('helpdialog') === null));
+
+  // UI hide mode: H hides all chrome, Esc restores
+  await page.keyboard.press('h');
+  check('H hides the UI chrome', await page.evaluate(() =>
+    document.body.classList.contains('ui-hidden')
+      && getComputedStyle(document.getElementById('hud')).visibility === 'hidden'));
+  await page.keyboard.press('Escape');
+  check('Esc brings the UI back', await page.evaluate(() =>
+    !document.body.classList.contains('ui-hidden')));
 
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   check('no browser errors at end', errors.length === 0);

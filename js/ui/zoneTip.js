@@ -7,8 +7,9 @@
 // district gains no tooltip fields (growth.landlocked is maintained by
 // growthTick itself). Rebuilt content refreshes on growth ticks so a
 // stationary hover keeps up with the meter. Hidden while road/lot tools are
-// active (the cost chip owns the pointer then) and on touch pointers, where
-// "hover" doesn't exist — drag gestures would make it flicker.
+// active (the cost chip owns the pointer then). Touch has no hover: tapping a
+// district pins the chip top-center until the same district (or empty ground)
+// is tapped again (ui-overhaul.md §4.2).
 
 import { growthStatus } from '../core/growth.js';
 
@@ -19,6 +20,7 @@ export function createZoneTip({ camera, domElement, getState, pick }) {
   document.getElementById('hud').appendChild(tip);
 
   let hover = null; // hovered district object (registry objects persist across rebuilds)
+  let pinned = null; // touch mode: the chip stays top-center until dismissed
 
   function contentFor(d) {
     const { growth } = getState();
@@ -51,7 +53,19 @@ export function createZoneTip({ camera, domElement, getState, pick }) {
     tip.style.top = `${Math.min(y + 18, window.innerHeight - h - 8)}px`;
   }
 
-  function hide() { hover = null; tip.hidden = true; }
+  // touch tap: pin the chip top-center, clear of the topbar and the toast slot
+  function pin(d) {
+    hover = d;
+    pinned = d;
+    tip.innerHTML = contentFor(d);
+    tip.hidden = false;
+    const tb = document.getElementById('topbar');
+    const y = tb ? tb.offsetTop + tb.offsetHeight + 44 : 96;
+    tip.style.left = `${Math.max(8, (window.innerWidth - tip.offsetWidth) / 2)}px`;
+    tip.style.top = `${y}px`;
+  }
+
+  function hide() { hover = null; pinned = null; tip.hidden = true; }
 
   // growth ticks move the meters — refresh in place so a stationary hover
   // doesn't go stale (main.js calls this from the growth onTick hook)
@@ -61,7 +75,7 @@ export function createZoneTip({ camera, domElement, getState, pick }) {
   }
 
   domElement.addEventListener('pointermove', (e) => {
-    if (e.pointerType !== 'mouse') { hide(); return; }
+    if (e.pointerType !== 'mouse') { if (!pinned) hide(); return; }
     // road/lot tools: the live cost chip owns the pointer feedback then
     if (document.body.classList.contains('building')) { hide(); return; }
     const rect = domElement.getBoundingClientRect();
@@ -71,7 +85,21 @@ export function createZoneTip({ camera, domElement, getState, pick }) {
     if (d) show(d, e.clientX, e.clientY);
     else hide();
   });
-  domElement.addEventListener('pointerleave', hide);
 
-  return { refresh };
+  // touch has no hover (doc/ui-overhaul.md §4.2): tap a district to toggle the
+  // chip pinned top-center; tap elsewhere (or the same district again) dismisses
+  domElement.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return; // hover owns the mouse
+    if (document.body.classList.contains('building')) return; // build gestures own the tap
+    const rect = domElement.getBoundingClientRect();
+    const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    const d = pick(nx, ny, camera);
+    if (d && pinned === d) { hide(); return; }
+    if (d) pin(d);
+    else hide();
+  });
+  domElement.addEventListener('pointerleave', () => { if (!pinned) hide(); });
+
+  return { refresh, hide };
 }

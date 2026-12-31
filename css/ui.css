@@ -135,6 +135,19 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 }
 #tool-tray[hidden] { display: none; }
 
+/* tutorial chapter card slot (tutorial.md §5 — empty until the tutorial lands) */
+#tutorial {
+  pointer-events: auto;
+  background: var(--bg-panel);
+  border: 1px solid rgba(111, 207, 142, 0.35);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  padding: 10px 14px;
+  max-width: min(520px, 100%);
+  z-index: var(--z-tutorial);
+}
+#tutorial[hidden] { display: none; }
+
 .tray-inner { display: flex; flex-direction: column; gap: 8px; }
 .tray-group { display: flex; flex-direction: column; gap: 8px; }
 .tray-group[hidden] { display: none; }
@@ -168,6 +181,10 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tool-card:hover { background: rgba(45, 60, 74, 0.95); }
 .tool-card.active { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
 .tool-card:disabled { opacity: 0.4; cursor: default; }
+/* tech-gated card (tech.gated && !isUnlocked): dimmed + 🔒 badge, click opens
+   the tech tree focused on that node (tutorial.md §2) */
+.tool-card.locked { opacity: 0.55; }
+.tool-card.locked .tc-name::after { content: ' 🔒'; }
 .tc-swatch { grid-area: sw; width: 14px; height: 32px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.2); }
 .tc-name { grid-area: name; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .tc-rate { grid-area: rate; font-size: 12px; font-variant-numeric: tabular-nums; color: #cfe8ff; white-space: nowrap; }
@@ -268,59 +285,35 @@ body.building #buildbar { display: flex; }
 /* --- legacy replacebar (hidden; the shared road tray replaced it) ---------- */
 #replacebar { display: none !important; }
 
-/* --- toast ------------------------------------------------------------------ */
-#toast {
-  position: absolute; top: 72px; left: 50%; transform: translateX(-50%);
-  background: var(--danger-bg);
-  color: #ffd9d2;
-  border: 1px solid rgba(255, 160, 140, 0.25);
-  border-radius: var(--radius-md);
-  padding: 8px 15px;
-  font-size: 13px;
-  opacity: 0;
-  transition: opacity 0.25s;
-  pointer-events: none;
-  z-index: var(--z-toast);
-  max-width: calc(100vw - 24px);
-  text-align: center;
-}
-#toast.show { opacity: 1; }
-
-/* --- pause / share --------------------------------------------------------- */
-#pausemenu {
-  position: absolute; top: 66px; left: 50%; transform: translateX(-50%);
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  padding: 10px 14px;
-  z-index: var(--z-modal);
-  pointer-events: auto;
-  backdrop-filter: blur(6px);
-}
-#pausemenu[hidden] { display: none; }
-#pausemenu .pm-title { color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
-#pausemenu button {
-  background: #5a462f; border: 1px solid #d5a95b; color: #fff;
-  border-radius: var(--radius-sm); padding: 6px 14px; cursor: pointer; font-size: 13px;
-  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
-  user-select: none; -webkit-user-select: none;
-}
-#pausemenu button:hover { background: #6b5539; }
-
-#sharemodal {
+/* --- shared dialog shell (js/ui/dialog.js) ---------------------------------- */
+.dialog-backdrop {
   position: fixed; inset: 0; z-index: var(--z-modal);
   background: rgba(8, 12, 16, 0.6);
   display: flex; align-items: center; justify-content: center;
+  padding: 16px;
 }
-#sharemodal .sharebox {
+.dialog {
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
-  padding: 16px 18px; max-width: 640px; width: 90%;
-  display: flex; flex-direction: column; gap: 10px;
+  box-shadow: var(--shadow);
   color: #cdd6dd; font-size: 13px;
+  max-width: min(640px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
+  display: flex; flex-direction: column;
 }
+.dialog-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 12px 16px 8px; font-weight: 600;
+}
+.dialog-close {
+  background: transparent; border: 1px solid var(--border); color: var(--muted);
+  border-radius: var(--radius-sm); padding: 2px 8px; cursor: pointer; font-size: 11px;
+}
+.dialog-close:hover { color: #fff; }
+.dialog-body { padding: 2px 16px 14px; overflow-y: auto; }
+
+#sharemodal .sharebox { display: flex; flex-direction: column; gap: 10px; }
 #sharemodal textarea {
   width: 100%; resize: vertical; font-size: 11px;
   background: rgba(8, 12, 16, 0.8); color: #9fd0ff;
@@ -335,25 +328,8 @@ body.building #buildbar { display: flex; }
 #sharemodal button.muted { background: transparent; border-color: var(--border-strong); color: var(--muted); }
 
 /* --- properties dialog (⚙ settings) ------------------------------------------ */
-#propdialog {
-  position: fixed; inset: 0; z-index: var(--z-modal);
-  background: rgba(8, 12, 16, 0.6);
-  display: flex; align-items: center; justify-content: center;
-}
-#propdialog .propbox {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  padding: 14px 18px; width: 300px;
-  display: flex; flex-direction: column; gap: 8px;
-  color: #cdd6dd; font-size: 13px;
-}
-#propdialog .prop-title { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
-#propdialog .prop-title button {
-  background: transparent; border: 1px solid var(--border); color: var(--muted);
-  border-radius: var(--radius-sm); padding: 2px 8px; cursor: pointer; font-size: 11px;
-}
-#propdialog .prop-title button:hover { color: #fff; }
+#propdialog .dialog-body { width: 300px; }
+#propdialog .propbox { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
 #propdialog .prop-section {
   font-size: 10px; letter-spacing: 1.5px; color: var(--muted);
   border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-top: 2px;
@@ -375,6 +351,153 @@ body.building #buildbar { display: flex; }
   background: var(--accent-bg); border-color: var(--accent); color: #fff; font-weight: 600;
 }
 #settingsbtn.active { border-color: var(--accent); }
+#techbtn.has-points { border-color: var(--success); color: #b8ffd0; }
+#layersbtn.active { border-color: var(--accent); }
+
+/* --- map layers popover (👁, ui-overhaul.md §7) ------------------------------- */
+#layers-popover {
+  position: absolute;
+  top: calc(var(--topbar-h, 56px) + 10px);
+  right: 12px;
+  z-index: var(--z-panel);
+  padding: 10px 12px;
+  min-width: 240px;
+  display: flex; flex-direction: column; gap: 5px;
+  pointer-events: auto;
+}
+#layers-popover .layers-title {
+  font-size: 10px; letter-spacing: 1.5px; color: var(--muted);
+  border-bottom: 1px solid var(--border); padding-bottom: 5px; margin-bottom: 3px;
+}
+#layers-popover .layer-row {
+  display: flex; align-items: center; gap: 9px;
+  background: transparent; border: 1px solid transparent; border-radius: var(--radius-md);
+  color: #cdd6dd; font-size: 12.5px; text-align: left;
+  padding: 7px 9px; cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+#layers-popover .layer-row:hover { background: var(--bg-button); }
+#layers-popover .layer-row.on { border-color: var(--accent); background: var(--accent-bg); color: #fff; }
+#layers-popover .layer-icon { width: 18px; text-align: center; }
+#layers-popover .layer-label { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+#layers-popover .layer-label i {
+  font-style: normal; font-size: 10px; color: var(--muted); white-space: nowrap;
+}
+#layers-popover .layer-state {
+  font-size: 10.5px; font-variant-numeric: tabular-nums; letter-spacing: 0.05em;
+  color: var(--dim);
+}
+#layers-popover .layer-row.on .layer-state { color: var(--success); }
+
+/* keycap styling for the help overlay (ui-overhaul.md §9) */
+.kbd {
+  display: inline-block;
+  background: rgba(8, 12, 16, 0.7);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-family: ui-monospace, 'Cascadia Mono', Menlo, monospace;
+  font-size: 10.5px;
+  color: #cfe8ff;
+  white-space: nowrap;
+}
+#helpdialog .dialog-body { width: 360px; }
+#helpdialog .help-section {
+  font-size: 10px; letter-spacing: 1.5px; color: var(--muted);
+  border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-top: 10px;
+}
+#helpdialog .help-row {
+  display: flex; gap: 10px; align-items: baseline;
+  font-size: 12.5px; padding: 3px 0; color: #cdd6dd;
+}
+#helpdialog .help-keys { flex: 0 0 118px; display: flex; flex-wrap: wrap; gap: 4px; }
+#helpdialog .help-desc { color: var(--muted); font-size: 11.5px; }
+
+/* UI hide / screenshot mode (H): the canvas stays, all chrome disappears */
+body.ui-hidden #hud { visibility: hidden; }
+
+/* --- tech tree dialog (🌱, tutorial.md §4 hook) -------------------------------- */
+#techdialog .dialog-body { width: 330px; }
+#techdialog .tech-points {
+  font-size: 12px; color: var(--muted); margin-bottom: 8px;
+  font-variant-numeric: tabular-nums;
+}
+#techdialog .tech-points b { color: var(--success); font-size: 14px; }
+#techdialog .tech-node {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: rgba(30, 40, 50, 0.6); margin-bottom: 6px;
+}
+#techdialog .tech-node.focus { border-color: var(--success); background: rgba(47, 90, 58, 0.35); }
+#techdialog .tech-icon { font-size: 16px; width: 20px; text-align: center; }
+#techdialog .tech-info { flex: 1; min-width: 0; }
+#techdialog .tech-info b { display: block; color: var(--text-bright); font-size: 12.5px; }
+#techdialog .tech-info span { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+#techdialog .tech-unlock {
+  background: var(--success-bg); border: 1px solid var(--success); color: #eafff1;
+  border-radius: var(--radius-sm); padding: 4px 9px; cursor: pointer; font-size: 11px;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+#techdialog .tech-unlock:disabled {
+  background: transparent; border-color: var(--border); color: var(--dim); cursor: default;
+}
+#techdialog .tech-free { font-size: 10.5px; color: var(--dim); margin-bottom: 8px; }
+#techdialog .tech-note { font-size: 10px; color: var(--dim); margin-top: 4px; }
+
+/* --- pause pill (compact, per ui-overhaul.md §8) ------------------------------- */
+#pausemenu {
+  position: absolute; top: 66px; left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: row; align-items: center; gap: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 6px 8px 6px 14px;
+  z-index: var(--z-modal);
+  pointer-events: auto;
+  backdrop-filter: blur(6px);
+}
+#pausemenu[hidden] { display: none; }
+#pausemenu .pm-title { color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
+#pausemenu button {
+  background: #5a462f; border: 1px solid #d5a95b; color: #fff;
+  border-radius: 999px; padding: 5px 13px; cursor: pointer; font-size: 12px;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  user-select: none; -webkit-user-select: none;
+}
+#pausemenu button:hover { background: #6b5539; }
+
+/* --- toast stack (max 3, newest last; hud.toast API unchanged) ----------------- */
+#toast {
+  position: absolute; top: calc(var(--topbar-h, 56px) + 14px); left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  pointer-events: none;
+  z-index: var(--z-toast);
+  max-width: calc(100vw - 24px);
+}
+.toast-item {
+  background: var(--bg-elevated);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 8px 15px;
+  font-size: 13px;
+  opacity: 0;
+  transition: opacity 0.25s;
+  max-width: calc(100vw - 24px);
+  text-align: center;
+}
+.toast-item.show { opacity: 1; }
+.toast-item.error {
+  background: var(--danger-bg);
+  color: #ffd9d2;
+  border-color: rgba(255, 160, 140, 0.25);
+}
+.toast-item.info {
+  background: rgba(30, 48, 64, 0.95);
+  color: #cfe8ff;
+  border-color: rgba(91, 155, 213, 0.4);
+}
 
 /* --- district hover tooltip ------------------------------------------------- */
 #zonetip {
@@ -439,6 +562,20 @@ body.building #buildbar { display: flex; }
 }
 
 /* --- compact / touch layout ------------------------------------------------- */
+/* Tablet and below: compact topbar, horizontally scrollable road tray,
+   ≥40px touch targets on the primary controls (doc/ui-overhaul.md §4.2). */
+@media (max-width: 1024px) {
+  #topbar { gap: 12px; padding: 8px 14px; font-size: 12px; }
+  .card-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tool-card { min-height: 40px; }
+}
+
 @media (max-width: 720px) {
   #topbar {
     top: 8px;
@@ -452,6 +589,7 @@ body.building #buildbar { display: flex; }
   }
   #topbar .stat b { font-size: 12px; }
   #timectl { border-left: none; padding-left: 0; }
+  #timectl button { min-height: 36px; padding: 6px 10px; }
 
   #tool-area {
     bottom: calc(6px + env(safe-area-inset-bottom, 0px));
@@ -460,32 +598,63 @@ body.building #buildbar { display: flex; }
     gap: 4px;
   }
   #tool-tray { padding: 7px 8px; width: 100%; }
-  .card-row {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    max-width: 100%;
-    padding-bottom: 2px;
-    -webkit-overflow-scrolling: touch;
-  }
   .tool-card { min-width: 112px; padding: 6px 8px; }
   .tc-name { font-size: 11.5px; }
   .tc-tag { font-size: 10px; }
   .tray-head { gap: 6px; }
   .tray-note { display: none; }
-  #hint { font-size: 10.5px; padding: 4px 8px; line-height: 1.35; }
+  #hint { font-size: 10.5px; padding: 4px 8px; line-height: 1.35; max-width: calc(100vw - 24px); }
   #cost { font-size: 12px; padding: 4px 10px; }
 
+  /* ≥40px touch targets on the primary controls */
+  #toolbar button, .tool-card, #buildbar button,
+  #road-modes button, #replace-toggle { min-height: 40px; }
   #toolbar { width: 100%; justify-content: space-between; gap: 4px; }
   #toolbar button { flex: 1 1 0; padding: 10px 4px; font-size: 12px; text-align: center; }
   #dock-row { width: 100%; flex-direction: column-reverse; align-items: stretch; }
   #buildbar { justify-content: center; }
   #buildbar button { padding: 8px 12px; }
 
+  /* the inspector is a bottom sheet above the tool area; --tool-area-h is
+     measured by hud.js so the sheet always clears the dock + feedback */
   #inspector {
-    top: 86px; left: 8px; right: 8px;
+    top: auto; left: 8px; right: 8px;
+    bottom: calc(var(--tool-area-h, 104px) + 14px + env(safe-area-inset-bottom, 0px));
     min-width: 0; max-width: none;
+    max-height: max(180px, calc(100vh - var(--tool-area-h, 104px) - var(--topbar-h, 88px) - 56px));
+    overflow-y: auto;
   }
 
-  #toast { top: 86px; font-size: 12px; }
-  #pausemenu { top: 86px; }
+  /* these clear the (wrapping) topbar via the measured height */
+  #toast { top: calc(var(--topbar-h, 88px) + 20px); font-size: 12px; }
+  #pausemenu { top: calc(var(--topbar-h, 88px) + 20px); }
+}
+
+/* Phone landscape (844×390-class): width is plentiful, height is scarce.
+   One-row dock, scrollable tray; the inspector stays a right-side panel. */
+@media (max-width: 920px) and (min-width: 721px) and (max-height: 500px) {
+  #topbar { top: 6px; gap: 10px; padding: 4px 10px; font-size: 11px; }
+  #topbar .stat b { font-size: 12px; }
+  #timectl { border-left: none; padding-left: 0; }
+
+  #tool-area { bottom: 4px; gap: 3px; }
+  #tool-tray { padding: 5px 8px; max-width: calc(100vw - 20px); }
+  .tool-card { min-width: 104px; min-height: 36px; padding: 4px 8px; }
+  .tc-tag { display: none; }
+  #feedback { gap: 2px; }
+  #hint { font-size: 10px; padding: 3px 8px; max-width: calc(100vw - 24px); line-height: 1.3; }
+  #cost { font-size: 11.5px; padding: 3px 9px; }
+
+  #inspector {
+    top: 44px; right: 8px; max-width: 230px;
+    max-height: calc(100vh - 170px);
+    overflow-y: auto;
+  }
+  #toast { top: 44px; font-size: 12px; }
+  #pausemenu { top: 44px; }
+}
+
+/* reduced motion: kill the transitions (toast fade, hover tints) */
+@media (prefers-reduced-motion: reduce) {
+  #toast, .tool-card, #toolbar button { transition: none; }
 }

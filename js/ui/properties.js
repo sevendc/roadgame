@@ -1,15 +1,16 @@
-// properties.js — the ⚙ Properties dialog (settings.md §3, S1 + S2 partial): an
-// inline DOM template cloned from the Share-modal pattern (no framework).
+// properties.js — the ⚙ Properties dialog (settings.md §3, S1 + S2 partial):
+// rendered in the shared dialog shell (js/ui/dialog.js, ui-overhaul.md §8).
 // GRAPHICS section (preset bundle, AO/reflections toggles, resolution + fog
 // sliders) and AUDIO section (master/music/sfx sliders), all live-apply; the
 // MUSIC section is the DJ track switcher (audio.js).
 //
-// Scope guards: the sim keeps running while open; Space/pause hotkeys ignore
-// the dialog naturally (main.js's keydown skips INPUT targets and the sliders
-// are <input type=range>); pointer events stop at the overlay, never reaching
-// buildtools arbitration on the canvas.
+// Scope guards: the sim keeps running while open; Space/pause hotkeys are
+// swallowed by the dialog shell while it is open (the sliders are <input
+// type=range>, typing/adjusting still works); pointer events stop at the
+// overlay, never reaching buildtools arbitration on the canvas.
 
 import { GFX_PRESETS, applyPreset } from '../core/settings.js';
+import { openDialog } from './dialog.js';
 
 export function createPropertiesDialog({ settings, audio }) {
   // ⚙ button in the topbar (static markup in index.html, next to ⧉ Share)
@@ -27,38 +28,41 @@ export function createPropertiesDialog({ settings, audio }) {
   let gfxSyncOff = null;
 
   function close() {
-    musicSyncOff?.();
-    musicSyncOff = null;
-    gfxSyncOff?.();
-    gfxSyncOff = null;
-    dialog?.remove();
-    dialog = null;
-    btn.classList.remove('active');
+    dialog?.close(); // runs the onClose cleanup below exactly once
   }
 
   function open() {
-    close();
-    dialog = document.createElement('div');
-    dialog.id = 'propdialog';
-    dialog.innerHTML = `
-      <div class="propbox">
-        <div class="prop-title">Properties <button id="propclose" title="Close (Esc)">✕</button></div>
-        <div class="prop-section">GRAPHICS</div>
-        <div class="prop-row"><span>Preset</span><span class="prop-chips" id="gfx-presets"></span></div>
-        <label class="prop-row"><span>Antialias.</span><span class="prop-chips" id="gfx-ao"></span></label>
-        <label class="prop-row"><span>Water refl.</span><span class="prop-chips" id="gfx-refl"></span></label>
-        <label class="prop-row"><span>Resolution</span><input type="range" id="gfx-res" min="50" max="200" step="10"><b id="gfx-res-val"></b></label>
-        <label class="prop-row"><span>View dist.</span><input type="range" id="gfx-fog" min="200" max="4000" step="100"><b id="gfx-fog-val"></b></label>
-        <div class="prop-section">AUDIO</div>
-        <label class="prop-row"><span>Master</span><input type="range" id="vol-master" min="0" max="100" step="1"><b id="val-master"></b></label>
-        <label class="prop-row"><span>Music</span><input type="range" id="vol-music" min="0" max="100" step="1"><b id="val-music"></b></label>
-        <label class="prop-row"><span>SFX</span><input type="range" id="vol-sfx" min="0" max="100" step="1"><b id="val-sfx"></b></label>
-        <div class="prop-section">MUSIC</div>
-        <div class="prop-now" id="prop-now">—</div>
-        <div class="prop-chips" id="prop-tracks"></div>
-        <div class="prop-note">Applied live · saved in this browser</div>
-      </div>`;
-    document.body.appendChild(dialog);
+    if (dialog) return;
+    dialog = openDialog({
+      id: 'propdialog',
+      title: 'Properties',
+      content: `
+        <div class="propbox">
+          <div class="prop-section">GRAPHICS</div>
+          <div class="prop-row"><span>Preset</span><span class="prop-chips" id="gfx-presets"></span></div>
+          <label class="prop-row"><span>Antialias.</span><span class="prop-chips" id="gfx-ao"></span></label>
+          <label class="prop-row"><span>Water refl.</span><span class="prop-chips" id="gfx-refl"></span></label>
+          <label class="prop-row"><span>Resolution</span><input type="range" id="gfx-res" min="50" max="200" step="10"><b id="gfx-res-val"></b></label>
+          <label class="prop-row"><span>View dist.</span><input type="range" id="gfx-fog" min="200" max="4000" step="100"><b id="gfx-fog-val"></b></label>
+          <div class="prop-section">AUDIO</div>
+          <label class="prop-row"><span>Master</span><input type="range" id="vol-master" min="0" max="100" step="1"><b id="val-master"></b></label>
+          <label class="prop-row"><span>Music</span><input type="range" id="vol-music" min="0" max="100" step="1"><b id="val-music"></b></label>
+          <label class="prop-row"><span>SFX</span><input type="range" id="vol-sfx" min="0" max="100" step="1"><b id="val-sfx"></b></label>
+          <div class="prop-section">MUSIC</div>
+          <div class="prop-now" id="prop-now">—</div>
+          <div class="prop-chips" id="prop-tracks"></div>
+          <div class="prop-note">Applied live · saved in this browser</div>
+        </div>`,
+      onClose: () => {
+        musicSyncOff?.();
+        musicSyncOff = null;
+        gfxSyncOff?.();
+        gfxSyncOff = null;
+        dialog = null;
+        btn.classList.remove('active');
+      },
+    });
+    const el = dialog.body;
 
     const cur = settings.get().audio;
     const rows = [
@@ -67,8 +71,8 @@ export function createPropertiesDialog({ settings, audio }) {
       ['sfx', 'vol-sfx', 'val-sfx'],
     ];
     for (const [key, inputId, valId] of rows) {
-      const input = dialog.querySelector(`#${inputId}`);
-      const val = dialog.querySelector(`#${valId}`);
+      const input = el.querySelector(`#${inputId}`);
+      const val = el.querySelector(`#${valId}`);
       input.value = String(Math.round(cur[key] * 100));
       val.textContent = `${input.value} %`;
       input.addEventListener('input', () => {
@@ -76,8 +80,6 @@ export function createPropertiesDialog({ settings, audio }) {
         settings.set('audio', { [key]: Number(input.value) / 100 });
       });
     }
-    dialog.querySelector('#propclose').addEventListener('click', close);
-    dialog.addEventListener('click', (e) => { if (e.target === dialog) close(); }); // backdrop
 
     // --- GRAPHICS (settings.md S1): preset bundle + toggles + sliders --------
     // Every control live-applies; a manual change flips the preset to 'custom'
@@ -94,7 +96,7 @@ export function createPropertiesDialog({ settings, audio }) {
     const renderGfx = () => {
       if (!dialog) return;
       const g = gfx();
-      const presets = dialog.querySelector('#gfx-presets');
+      const presets = el.querySelector('#gfx-presets');
       presets.replaceChildren(...['low', 'medium', 'high'].map((name) => {
         const b = chipBtn(name[0].toUpperCase() + name.slice(1), GFX_PRESETS[name].ao ? 'AO + reflections' : 'fastest');
         b.classList.toggle('active', g.preset === name);
@@ -102,46 +104,46 @@ export function createPropertiesDialog({ settings, audio }) {
         return b;
       }));
       // on/off toggle pairs (single chip that flips, shows the current state)
-      const aoEl = dialog.querySelector('#gfx-ao');
-      const reflEl = dialog.querySelector('#gfx-refl');
-      const mkToggle = (el, key, kname, label) => {
+      const aoEl = el.querySelector('#gfx-ao');
+      const reflEl = el.querySelector('#gfx-refl');
+      const mkToggle = (el2, key, kname, label) => {
         const b = chipBtn(`${key ? '✔' : '✕'} ${label}`, `${label} is ${key ? 'ON' : 'OFF'} — click to turn ${key ? 'off' : 'on'}`, key ? 'active' : '');
         b.addEventListener('click', () => manualGfx({ [kname]: !key }));
-        el.replaceChildren(b);
+        el2.replaceChildren(b);
       };
       mkToggle(aoEl, g.ao, 'ao', 'AO');
       mkToggle(reflEl, g.waterRefl, 'waterRefl', 'Reflections');
       // sliders
-      const res = dialog.querySelector('#gfx-res');
-      const resVal = dialog.querySelector('#gfx-res-val');
+      const res = el.querySelector('#gfx-res');
+      const resVal = el.querySelector('#gfx-res-val');
       res.value = String(Math.round(g.resScale * 100));
       resVal.textContent = `${res.value} %`;
-      const fog = dialog.querySelector('#gfx-fog');
-      const fogVal = dialog.querySelector('#gfx-fog-val');
+      const fog = el.querySelector('#gfx-fog');
+      const fogVal = el.querySelector('#gfx-fog-val');
       fog.value = String(g.fogDist ?? 3800);
       fogVal.textContent = `${fog.value} m`;
     };
     // wire slider inputs once (renderGfx re-creates the chips)
-    dialog.querySelector('#gfx-res').addEventListener('input', (e) => {
-      dialog.querySelector('#gfx-res-val').textContent = `${e.target.value} %`;
+    el.querySelector('#gfx-res').addEventListener('input', (e) => {
+      el.querySelector('#gfx-res-val').textContent = `${e.target.value} %`;
       manualGfx({ resScale: Number(e.target.value) / 100 });
     });
-    dialog.querySelector('#gfx-fog').addEventListener('input', (e) => {
-      dialog.querySelector('#gfx-fog-val').textContent = `${e.target.value} m`;
+    el.querySelector('#gfx-fog').addEventListener('input', (e) => {
+      el.querySelector('#gfx-fog-val').textContent = `${e.target.value} m`;
       manualGfx({ fogDist: Number(e.target.value) });
     });
     renderGfx();
     gfxSyncOff = settings.subscribe(renderGfx);
 
     // --- MUSIC (the little DJ set): now-playing label + track chips ----------
-    const nowEl = dialog.querySelector('#prop-now');
-    const chipsEl = dialog.querySelector('#prop-tracks');
+    const nowEl = el.querySelector('#prop-now');
+    const chipsEl = el.querySelector('#prop-tracks');
     const syncMusic = () => {
       if (!dialog) return;
       const st = audio.music.state();
       if (!st.tracks.length) { nowEl.textContent = 'no music loaded'; chipsEl.replaceChildren(); return; }
-      const cur = st.tracks[st.current];
-      nowEl.textContent = cur ? `♪ ${cur.title}` : '♪ —';
+      const cur2 = st.tracks[st.current];
+      nowEl.textContent = cur2 ? `♪ ${cur2.title}` : '♪ —';
       chipsEl.replaceChildren(...st.tracks.map((t, i) => {
         const chip = document.createElement('button');
         chip.className = 'chip' + (i === st.current ? ' active' : '');
@@ -158,9 +160,6 @@ export function createPropertiesDialog({ settings, audio }) {
   }
 
   btn.addEventListener('click', () => (dialog ? close() : open()));
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && dialog) { e.stopImmediatePropagation(); close(); }
-  });
 
   return { open, close, get isOpen() { return !!dialog; } };
 }

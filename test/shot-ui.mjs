@@ -82,8 +82,50 @@ try {
   mobile.on('pageerror', (e) => { console.log('MOBILE PAGE ERROR:', e.message); exitCode = 1; });
   await mobile.goto(`http://localhost:${PORT}/?seed=12345`, { waitUntil: 'networkidle' });
   await mobile.waitForTimeout(3000);
+  // a fresh boot starts in build mode (hud.setTool('street')) — go Select first
+  // so the Roads click opens the tray instead of toggling back to Select
+  await mobile.evaluate(() => document.querySelector('#toolbar button[data-tool="select"]')?.click());
+  await mobile.evaluate(() => document.querySelector('#toolbar button[data-cat="road"]')?.click());
+  await mobile.waitForTimeout(300);
   await mobile.screenshot({ path: 'test/shots/ui-mobile-roads.png', timeout: 60000 });
   console.log('saved test/shots/ui-mobile-roads.png');
+
+  // U4 acceptance-matrix viewports (doc/ui-overhaul.md §12): 1920×1080,
+  // 768×1024 tablet, 844×390 phone landscape — roads tray + inspector each.
+  const extra = [
+    { name: 'desktop-1080', width: 1920, height: 1080, inspector: true },
+    { name: 'tablet-768', width: 768, height: 1024, inspector: true },
+    { name: 'phone-landscape-844', width: 844, height: 390, inspector: false },
+  ];
+  for (const vp of extra) {
+    const p = await browser.newPage({ viewport: { width: vp.width, height: vp.height } });
+    p.setDefaultTimeout(60000);
+    p.on('pageerror', (e) => { console.log(`${vp.name} PAGE ERROR:`, e.message); exitCode = 1; });
+    await p.goto(`http://localhost:${PORT}/?seed=12345`, { waitUntil: 'networkidle' });
+    await p.waitForTimeout(3000);
+    await p.evaluate(() => document.querySelector('#toolbar button[data-tool="select"]')?.click());
+    await p.evaluate(() => document.querySelector('#toolbar button[data-cat="road"]')?.click());
+    await p.waitForTimeout(300);
+    await p.screenshot({ path: `test/shots/ui-${vp.name}-roads.png`, timeout: 60000 });
+    console.log(`saved test/shots/ui-${vp.name}-roads.png`);
+    if (vp.inspector) {
+      await p.evaluate(() => {
+        document.querySelector('#toolbar button[data-tool="select"]')?.click();
+        window.__game.setTimeScale(0);
+        const g = window.__game;
+        const c = g.fleet.cars.find((x) => x.mode === 'lane');
+        if (c) {
+          const scr = g.worldToScreen(c.x, c.z);
+          g.inspector.pickAt({ clientX: scr.x, clientY: scr.y });
+        }
+      });
+      await p.waitForTimeout(600);
+      await p.screenshot({ path: `test/shots/ui-${vp.name}-inspector.png`, timeout: 60000 });
+      console.log(`saved test/shots/ui-${vp.name}-inspector.png`);
+    }
+    await p.close();
+  }
+  await mobile.close();
 } catch (e) {
   console.error('SCRIPT ERROR:', e?.message ?? e);
   exitCode = 1;

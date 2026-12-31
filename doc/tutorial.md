@@ -139,6 +139,10 @@ either way, per fuel.md §F1).
 - **M1 — Tech tree core**: `js/core/tech.js` + `milestones.js`, gating wired
   into hud/buildtools (`gated=false` in tests), savegame bump, tree panel.
   *Lands alone and is already useful as pure progression.*
+  *(Partial 2026-12-31: `js/core/tech.js` core + `isUnlocked` gating + lock
+  badges + the 🌱 tree dialog landed with the UI overhaul U5 — gating is
+  wired but OFF until the tutorial activates it; `milestones.js`, the
+  savegame bump and the point-granting engine are still M1 work.)*
 - **M2 — Tutorial engine + T1–T4**: dialog, triggers, highlights, skip/resume,
   ? button. The tour works end-to-end on dirt only.
 - **M3 — Unlock chapters + T6–T8**: street/curve/station/growth dialogs,

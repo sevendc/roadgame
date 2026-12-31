@@ -21,32 +21,36 @@
   <div id="app"></div>
 
   <div id="hud">
-    <div id="topbar">
+    <div id="topbar" role="group" aria-label="City stats">
       <span class="stat">Budget <b id="st-budget">$0</b></span>
       <span class="stat">Income <b id="st-income">+$0/min</b></span>
       <span class="stat">Trips <b id="st-trips">0</b></span>
       <span class="stat">Avg trip <b id="st-avg">—</b></span>
       <span class="stat">Cars <b id="st-cars">0</b></span>
       <span class="stat">Waiting <b id="st-wait">0</b></span>
-      <span class="timectl" id="timectl" title="Simulation speed (Space toggles pause)">
+      <span class="timectl" id="timectl" role="group" aria-label="Simulation speed (Space toggles pause)" title="Simulation speed (Space toggles pause)">
         <button data-speed="0" title="Pause (Space)">⏸</button>
         <button data-speed="1" class="active" title="Normal speed (Space toggles pause)">▶</button>
         <button data-speed="4" title="4× fast-forward">⏩4×</button>
         <button data-speed="8" title="8× fast-forward (debug)">⏩8×</button>
         <button id="sharebtn" title="Copy a link that restores this exact game state (for bug reports)">⧉ Share</button>
+        <button id="layersbtn" title="Map layers — zones, labels, bubbles, congestion, fuel" aria-haspopup="true">👁</button>
+        <button id="helpbtn" title="Keybindings & controls">?</button>
+        <button id="techbtn" title="Unlocks — spend unlock points on road types & lots">🌱</button>
         <button id="settingsbtn" title="Properties — graphics presets & audio volumes">⚙</button>
       </span>
       <span id="version" class="version" title="Road Planner version">v0.1.0</span>
     </div>
 
     <div id="tool-area">
+      <div id="tutorial" hidden></div> <!-- tutorial chapter card slot (tutorial.md §5) -->
       <div id="tool-tray" class="hud-panel" hidden></div>
-      <div id="feedback">
+      <div id="feedback" role="status">
         <div id="cost"></div>
         <div id="hint">Select a car, station or district · Left-drag: orbit · Right-drag: rotate · Wheel: zoom</div>
       </div>
       <div id="dock-row">
-        <div id="toolbar">
+        <div id="toolbar" role="group" aria-label="Tool categories">
           <button data-cat="select" data-tool="select" class="active" title="Inspect cars, stations and districts">✋ Select</button>
           <button data-cat="road" title="Build a road, or replace an existing road type">🛣 Roads</button>
           <button data-cat="lot" title="Place a Fuel &amp; Charge station or Service Depot">⛽ Lots</button>
@@ -55,7 +59,7 @@
       </div>
     </div>
 
-    <div id="toast"></div>
+    <div id="toast" role="status"></div>
 
     <div id="pausemenu" hidden>
       <div class="pm-title">Paused</div>

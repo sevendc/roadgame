@@ -75,7 +75,9 @@ function resolveSpec(spec, fromFile) {
 const graph = new Map(); // relFile -> { src, imports: [{ spec, raw, dep }] }
 const aliasNames = new Map(); // file -> [local alias names] (collision check)
 for (const f of FILES) {
-  const src = readFileSync(f, 'utf8');
+  // normalize CRLF/LF up front: the bare-import dedupe compares raw statement
+  // strings across modules, and a mixed-ending repo would emit duplicates
+  const src = readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
   const imports = scanImports(src, rel(f)).map((im) => ({ ...im, dep: resolveSpec(im.spec, f) }));
   graph.set(rel(f), { src, imports });
   const aliases = [];

@@ -16,6 +16,10 @@ import { createBubbles } from './render/bubbles.js';
 import { createInspector } from './ui/inspector.js';
 import { createZoneTip } from './ui/zoneTip.js';
 import { createHUD } from './ui/hud.js';
+import { openDialog } from './ui/dialog.js';
+import { createLayers } from './ui/layers.js';
+import { createCongestionLayer } from './render/congestion.js';
+import { createFuelLayer } from './render/fuelLayer.js';
 import { createBuildTools } from './ui/buildtools.js';
 import { createMapNetwork, TEST_MAP } from './data/maps/testmap.js';
 import { buildGraph, ensureAnchors } from './core/roadgraph.js';
@@ -216,26 +220,25 @@ async function saveLink() {
 }
 
 // fallback dialog: the full state link in a select-all textarea
+// (shared dialog shell, js/ui/dialog.js — ui-overhaul.md §8)
 function showShareDialog(link) {
-  document.getElementById('sharemodal')?.remove();
-  const wrap = document.createElement('div');
-  wrap.id = 'sharemodal';
-  wrap.innerHTML = `
-    <div class="sharebox">
-      <div>Copy this link — it restores this exact game state:</div>
-      <textarea readonly rows="4"></textarea>
-      <button>Copy</button>
-      <button class="muted">Close</button>
-    </div>`;
-  const ta = wrap.querySelector('textarea');
+  const box = document.createElement('div');
+  box.className = 'sharebox';
+  box.innerHTML = `
+    <div>Copy this link — it restores this exact game state:</div>
+    <textarea readonly rows="4"></textarea>
+    <button>Copy</button>
+    <button class="muted">Close</button>`;
+  const ta = box.querySelector('textarea');
   ta.value = link;
-  wrap.querySelector('.muted').addEventListener('click', () => wrap.remove());
-  wrap.querySelector('button').addEventListener('click', async (e) => {
+  let inst = null;
+  box.querySelector('.muted').addEventListener('click', () => inst?.close());
+  box.querySelector('button:not(.muted)').addEventListener('click', async (e) => {
     ta.select();
     try { await navigator.clipboard.writeText(link); } catch { document.execCommand('copy'); }
     e.target.textContent = 'Copied ✓';
   });
-  document.body.appendChild(wrap);
+  inst = openDialog({ id: 'sharemodal', title: 'Share this city', content: box });
   ta.focus();
   ta.select();
 }
@@ -266,6 +269,7 @@ createPropertiesDialog({ settings, audio });
 
 let build = null;
 let inspector = null;
+let zoneTip = null; // assigned below; the hud tool callback hides pinned chips
 const hud = createHUD((tool) => {
   // building tools take over the left mouse button from the camera
   cam.setBuildMode(tool !== 'select' && tool !== 'bulldoze');
@@ -274,6 +278,8 @@ const hud = createHUD((tool) => {
   // the inspector and the build tray are mutually exclusive: picking an
   // entity puts the UI in Select mode; choosing a build tool closes the panel
   if (tool !== 'select') inspector?.clear();
+  // a pinned touch zone chip belongs to Select mode — drop it with the tool
+  zoneTip?.hide();
 }, (s) => { timeScale = s; }, () => audio.sfx('toast')); // toast blip (settings.md S2)
 // Pause-menu Reset (the only menu entry for now): wipe the autosave and any
 // ?seed= / #s= pin, then reload into a brand-new city. `resetting` keeps the
@@ -302,6 +308,10 @@ const stationRenderer = createStationRenderer(scene);
 stationRenderer.sync(service.stations, net);
 // the push guy (fuel.md owner idea): tiny pedestrian pool for service.pushers
 const pusherFx = createPusherRenderer(scene);
+// map layers (ui-overhaul.md §7, U6): congestion heat + fuel/service highlights
+const congLayer = createCongestionLayer(scene);
+const fuelLayer = createFuelLayer(scene);
+congLayer.rebuild(graph, net);
 // static parked cars: seeded by the session so a restored save renders the
 // same parked fleet (cosmetic, but restores should match)
 vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
@@ -317,12 +327,57 @@ inspector = createInspector({
 });
 
 // district hover tooltip (G4): growth meter + stalled state when the mouse
-// rests on a district's zone patch (hidden while build tools are active)
-const zoneTip = createZoneTip({
+// rests on a district's zone patch; touch taps pin it top-center (U4)
+zoneTip = createZoneTip({
   camera: cam.camera,
   domElement: renderer.domElement,
   getState: () => ({ districts, growth }),
   pick: cityFx.pickZone,
+});
+
+// map layers (U6): 👁 popover wiring the renderer toggles — session-only state
+const layers = createLayers({ cityFx, bubbles, congestion: congLayer, fuel: fuelLayer });
+
+// ? keybindings dialog (U6 polish): the full control list in one shell
+document.getElementById('helpbtn')?.addEventListener('click', () => {
+  const row = (keys, desc) =>
+    `<div class="help-row"><span class="help-keys">${keys.map((k) => `<span class="kbd">${k}</span>`).join('')}</span><span class="help-desc">${desc}</span></div>`;
+  openDialog({
+    id: 'helpdialog',
+    title: 'Controls & keybindings',
+    content: `
+      <div class="help-section">CAMERA</div>
+      ${row(['W A S D', 'pan (or arrow keys)'])}
+      ${row(['Q / E', 'rotate'])}
+      ${row(['R / F', 'tilt'])}
+      ${row(['Wheel', 'zoom'])}
+      ${row(['Left-drag', 'orbit'])}
+      ${row(['Right-drag', 'rotate'])}
+      ${row(['Middle / Shift-drag', 'pan'])}
+      <div class="help-section">TOOLS</div>
+      ${row(['Left-drag', 'build a road · click to chain'])}
+      ${row(['Right-click', 'cancel the current step'])}
+      ${row(['Backspace', 'undo last chained segment (or Z)'])}
+      ${row(['Esc', 'close dialog → exit follow → cancel chain → back to Select'])}
+      ${row(['Wheel (curve tool)', 'bend the arc while dragging'])}
+      <div class="help-section">SIMULATION & UI</div>
+      ${row(['Space', 'pause / play'])}
+      ${row(['⏯ / ⏩ buttons', 'pause, 1×, 4×, 8× (top bar)'])}
+      ${row(['H', 'hide the UI for screenshots — H or Esc brings it back'])}
+      ${row(['👁', 'map layers: zones, labels, bubbles, congestion, fuel'])}
+      ${row(['🌱', 'unlock points for road types & lots'])}`,
+  });
+});
+
+// UI hide / screenshot mode (U6): H toggles all chrome off; Esc or H restores
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyH' && !e.repeat
+      && !(e.target instanceof HTMLElement && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA'))) {
+    const hidden = document.body.classList.toggle('ui-hidden');
+    if (hidden) hud.toast('UI hidden — press H (or Esc) to bring it back', false);
+  } else if (e.key === 'Escape' && document.body.classList.contains('ui-hidden')) {
+    document.body.classList.remove('ui-hidden');
+  }
 });
 
 const state = {
@@ -340,6 +395,7 @@ const state = {
     disposeRoads(scene, roads);
     roads = rebuildRoads(scene, net);
     trees.update(net);
+    congLayer.rebuild(graph, net); // band topology follows the network
   }
   build = createBuildTools({
     scene,
@@ -419,7 +475,11 @@ window.__game = {
   econ,
   dem,
   bubbles,
+  hud, // U5 tests: toast stack, tech gating hook
   inspector,
+  layers, // U6 tests: map-layer toggles
+  congLayer,
+  fuelLayer,
   service,
   stationRenderer,
   rebuildNetwork, // test handle: rebuild graph + renderers after raw net edits
@@ -451,6 +511,7 @@ const SIM_DT = 1 / 30; // 30 Hz fixed-step simulation
 let accumulator = 0;
 let hudT = 0;
 let saveT = 0;
+let congT = 1; // congestion color refresh fires on the first frame
 let lastTrips = null; // arrival-chime detection (see frame loop; null = boot baseline)
 
 const clock = new THREE.Clock();
@@ -473,6 +534,11 @@ function frame() {
   cam.update(dt);
   inspector.tick(dt);
   cityFx.update(dt, cam.camera);
+  // layers (ui-overhaul.md §7): congestion colors track the EMA (0.5 s, like
+  // updateCongestion); fuel highlights rebuild lazily when the registry moves
+  congT += dt;
+  if (congT > 0.5) { congT = 0; congLayer.refresh(graph); }
+  fuelLayer.tick(service.stations, net);
 
   hudT += dt;
   if (hudT > 0.2) {
@@ -544,6 +610,7 @@ function onGrow(grown) {
   stationRenderer.refresh(service.stations, net); // re-seat stations on the new ground
   disposeRoads(scene, roads);
   roads = rebuildRoads(scene, net);
+  congLayer.rebuild(graph, net); // new streets + new terrain heights
   buildings.rebuild(districts, net);
   trees.refresh();
   vehicles.setParked(net);
@@ -561,6 +628,7 @@ function onBud(budded) {
   stationRenderer.refresh(service.stations, net); // re-seat stations on the new ground
   disposeRoads(scene, roads);
   roads = rebuildRoads(scene, net);
+  congLayer.rebuild(graph, net); // new streets + new terrain heights
   buildings.rebuild(districts, net);
   trees.refresh();
   vehicles.setParked(net);

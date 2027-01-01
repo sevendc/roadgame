@@ -1,0 +1,27 @@
+import { createMilestones } from '../js/core/milestones.js';
+import { createTech } from '../js/core/tech.js';
+import { createTutorial } from '../js/core/tutorial.js';
+import { captureGame } from '../js/core/savegame.js';
+import { createNetwork, buildFromLines } from '../js/core/roadgraph.js';
+import { createDistricts } from '../js/core/districts.js';
+import { createEconomy } from '../js/core/economy.js';
+import { createFleet } from '../js/core/traffic.js';
+import { createDemand } from '../js/core/demand.js';
+import { mulberry32 } from '../js/core/math2d.js';
+
+const map = { districtSeeds: [{ name: 'H', type: 'housing', color: 1, cells: [[0, 0]] }], budget: 1000 };
+const reg = createDistricts(map, mulberry32(1));
+const net = createNetwork();
+buildFromLines(net, reg.lines);
+const tech = createTech({ gated: true });
+const tour = createTutorial();
+const ms = createMilestones();
+ms.update({ trips: 1, earned: 0, fuelEarned: 0, stranded: false, grew: false, budded: false });
+console.log('ms toJSON:', ms.toJSON());
+const save = captureGame({ seed: 7, districts: reg, net, econ: createEconomy(map.budget), fleet: createFleet(), dem: createDemand(map, reg), tech, tutorial: tour, milestones: ms });
+console.log('save.milestones:', save.milestones);
+const rt = JSON.parse(JSON.stringify(save));
+console.log('rt.milestones:', rt.milestones);
+const ms2 = createMilestones({ fired: rt.milestones });
+ms2.update({ trips: 5, earned: 0, fuelEarned: 0, stranded: false, grew: false, budded: false });
+console.log('ms2:', ms2.toJSON());

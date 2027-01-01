@@ -66,6 +66,7 @@ export function createTech({ gated = false, points = 0, unlocked = [], chosenOrd
 
     toJSON() {
       return {
+        gated: state.gated,
         points: state.points,
         unlocked: [...state.unlocked],
         chosenOrder: [...state.chosenOrder],
@@ -74,10 +75,12 @@ export function createTech({ gated = false, points = 0, unlocked = [], chosenOrd
   };
 }
 
-// restore from a savegame's tech blob (missing fields → defaults)
+// restore from a savegame's tech blob (missing fields → defaults; gated is
+// part of the blob — a gated fresh game that reloads stays gated)
 export function techFromJSON(data) {
   const d = data ?? {};
   return createTech({
+    gated: !!d.gated,
     points: Number.isFinite(d.points) ? d.points : 0,
     unlocked: Array.isArray(d.unlocked) ? d.unlocked.filter((k) => TECH_NODES.some((n) => n.key === k)) : [],
     chosenOrder: Array.isArray(d.chosenOrder) ? [...d.chosenOrder] : [],

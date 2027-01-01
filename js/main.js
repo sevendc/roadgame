@@ -33,8 +33,11 @@ import { createService, serviceTick, serviceFuelArrive, serviceTowArrive, statio
 import { createEconomy, tickEconomy, onTrip, incomePerMin, avgTripTime, charge, refund } from './core/economy.js';
 import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.js';
 import { createSettings } from './core/settings.js';
+import { createMilestones } from './core/milestones.js';
+import { createTutorial, CHAPTERS } from './core/tutorial.js';
 import { createAudio } from './ui/audio.js';
 import { createPropertiesDialog } from './ui/properties.js';
+import { createTutorialUI } from './ui/tutorialui.js';
 import { setBumpMaps } from './render/proctex.js';
 
 // --- renderer / scene -------------------------------------------------------
@@ -203,7 +206,7 @@ function applyGfx(g) {
 // and traffic. Debug helpers: __game.saveGame() / clearSave() / saveLink().
 function saveGame() {
   if (resetting) return null; // reset in flight — don't re-write the save we just cleared
-  const data = captureGame({ seed, districts, net, econ, fleet, dem, service });
+  const data = captureGame({ seed, districts, net, econ, fleet, dem, service, tech: hud.tech, tutorial: tour, milestones });
   try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(data)); }
   catch (e) { console.warn('autosave failed (storage quota?)', e); }
   return data;
@@ -267,6 +270,19 @@ function setTimeScale(s) {
   hud.setSpeed(s);
 }
 
+// --- tutorial + tech activation (tutorial.md §2/§7) -----------------------------
+// Fresh games (no autosave, no share link) run the guided tour with the tech
+// tree GATED — dirt + bulldoze only until the player spends unlock points.
+// Restored saves / skipped tours = veteran mode (everything unlocked). Old v3
+// saves carry no tech blob → ungated defaults. `?seed=N` boots are the
+// test/bug-report pin (plan.md §9) — they must not launch the tour either,
+// or every seeded E2E runs into locked tools.
+const tourActive = !restored && !sharedHash && !urlSeed;
+const techState = bootSave?.tech ?? (tourActive ? { gated: true } : {});
+const techBlob = bootSave?.tech ?? null;
+const tutorialBlob = bootSave?.tutorial ?? null;
+const milestonesBlob = bootSave?.milestones ?? [];
+
 // --- settings + audio (settings.md S2 partial) ---------------------------------
 // Audio context starts on the first user gesture (browser autoplay policy);
 // music is a looping random track from assets/music/playlist.json at a LOW
@@ -277,6 +293,39 @@ audio.arm();
 settings.subscribe((s) => applyGfx(s.gfx));
 applyGfx(settings.get().gfx); // restore a previous session's tweaks (e.g. AO off)
 createPropertiesDialog({ settings, audio });
+
+// --- milestones + guided tour (tutorial.md §3/§5) --------------------------------
+// Milestones watch the live sim (one-shot per savegame), grant unlock points;
+// the tutorial walks a fresh player through connect → earn → grow. The unlock
+// chapters of tutorial.md §6 stay deferred: the unlock toast + tech dialog
+// carry them for now.
+const milestones = createMilestones({
+  fired: milestonesBlob,
+  onFire(m) {
+    hud.tech.grantPoints(m.points);
+    hud.applyGating();
+    hud.toast(`🏁 ${m.label} — +${m.points} unlock point`, false);
+    // auto-open the tree on the FIRST point only (§4); skipped tours stay quiet
+    if (tour.active && hud.tech.points === m.points) hud.openTechDialog();
+  },
+});
+const tour = createTutorial({
+  // veterans (restored saves, share links, ?seed pins) get a COMPLETED tour —
+  // inactive engine, no panel, no milestone auto-open (tutorial.md §7)
+  done: tourActive ? (tutorialBlob?.done ?? []) : CHAPTERS.map((c) => c.id),
+  active: tourActive ? (tutorialBlob?.active ?? null) : null,
+  onStep: () => tourUi.render(), // every engine transition re-projects the panel
+});
+const tourUi = createTutorialUI({
+  tutorial: tour,
+  onSkip() {
+    hud.tech.gated = false; // veteran mode: everything unlocks
+    hud.applyGating();
+    hud.toast('Tour skipped — all tools unlocked', false);
+  },
+});
+tourUi.render();
+const grewFlag = { grew: false, budded: false }; // sticky milestone inputs (hooks set)
 
 let build = null;
 let inspector = null;
@@ -291,7 +340,7 @@ const hud = createHUD((tool) => {
   if (tool !== 'select') inspector?.clear();
   // a pinned touch zone chip belongs to Select mode — drop it with the tool
   zoneTip?.hide();
-}, (s) => { timeScale = s; }, () => audio.sfx('toast')); // toast blip (settings.md S2)
+}, (s) => { timeScale = s; }, () => audio.sfx('toast'), techState); // toast blip + tech gating (tutorial.md §2)
 // Pause-menu Reset (the only menu entry for now): wipe the autosave and any
 // ?seed= / #s= pin, then reload into a brand-new city. `resetting` keeps the
 // beforeunload/visibilitychange autosave from resurrecting the old session
@@ -417,8 +466,12 @@ const state = {
     hud,
     // Select-mode left clicks pick cars (inspector.md I1)
     onSelectClick: (e) => inspector.pickAt(e),
-    // SFX hooks (settings.md S2): build/replace commit + bulldoze sounds
-    onAction: (kind) => audio.sfx(kind === 'bulldoze' ? 'bulldoze' : 'build'),
+    // SFX hooks (settings.md S2): build/replace commit + bulldoze sounds;
+    // the dirt commit is the tutorial's "first road" trigger (tutorial.md §6 T2)
+    onAction: (kind, type) => {
+      audio.sfx(kind === 'bulldoze' ? 'bulldoze' : 'build');
+      if (kind === 'build' && type === 'dirt') tour.notify('dirtBuilt');
+    },
     // Lot-tool clicks (fuel.md F2/F4): the Fuel & Charge station and — once
     // unlocked by the first station — the Service Depot
     onStationClick: (p, tool) => {
@@ -501,6 +554,8 @@ window.__game = {
   composer,
   settings, // user preferences store (settings.md); audio bus volumes live-apply
   audio,
+  tour, // guided tour engine (tutorial.md); milestones one-shot state rides the save
+  milestones,
   THREE,
   build,
   get timeScale() { return timeScale; },
@@ -558,8 +613,20 @@ function frame() {
     // since the last HUD tick; audio.js rate-caps it (a 4× day must not
     // machine-gun chimes)
     if (lastTrips === null) lastTrips = econ.trips; // restored saves start quiet
-    else if (econ.trips > lastTrips) audio.sfx('arrival');
+    else if (econ.trips > lastTrips) {
+      audio.sfx('arrival');
+      tour.notify('firstArrival'); // tutorial T3 (connect & earn)
+    }
     lastTrips = econ.trips;
+    // milestones watch the sim every HUD tick (one-shot; tutorial.md §3)
+    milestones.update({
+      earned: econ.earned,
+      fuelEarned: econ.fuelEarned,
+      trips: econ.trips,
+      stranded: fleet.cars.some((c) => c.mode === 'stranded'),
+      grew: grewFlag.grew,
+      budded: grewFlag.budded,
+    });
     hud.update({
       budget: econ.budget,
       trips: econ.trips,
@@ -584,8 +651,15 @@ function stepSim(dt) {
   // onGrow hook rebuilds graph/roads/terrain/buildings synchronously;
   // onTick refreshes the growth-meter bars under the district labels
   growthTick(growth, dem, net, graph, fleet, econ, dt, {
-    onGrow,
-    onBud,
+    onGrow: (grown) => {
+      grewFlag.grew = true;
+      tour.notify('firstGrowth'); // tutorial T4 (the city grows)
+      onGrow(grown);
+    },
+    onBud: (budded) => {
+      grewFlag.budded = true;
+      onBud(budded);
+    },
     onTick: () => { cityFx.updateBars(districts); zoneTip.refresh(); },
   }, service.stations);
   demandTick(dem, net, graph, fleet, dt);

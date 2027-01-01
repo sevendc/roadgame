@@ -26,7 +26,9 @@ export const SAVE_KEY = 'roadgame.save.v1';
 // faithfully reproduced the damage, so the version bump discards old saves.
 // v3: budded districts (G3) are saved with their type/color so applyGame can
 // recreate districts that didn't exist at map-load — older saves discarded.
-const SAVE_VERSION = 3;
+// v4: adds tech / tutorial / milestones blobs (tutorial.md §7) — purely
+// additive, v3 saves restore fine (gating off, tour not started).
+const SAVE_VERSION = 4;
 
 // car fields that are derived references, rebuilt on restore:
 // veh from the type key, container re-sorted per step, and the junction
@@ -34,7 +36,7 @@ const SAVE_VERSION = 3;
 // cyclic, and a pure function of the lane graph)
 const CAR_SKIP = new Set(['veh', 'container', 'conn']);
 
-export function captureGame({ seed, districts, net, econ, fleet, dem, service = null }) {
+export function captureGame({ seed, districts, net, econ, fleet, dem, service = null, tech = null, tutorial = null, milestones = null }) {
   return {
     v: SAVE_VERSION,
     seed,
@@ -75,6 +77,10 @@ export function captureGame({ seed, districts, net, econ, fleet, dem, service = 
       retryT: dem.retryT,
       unserved: dem.unserved,
     },
+    // tutorial.md §7: tech tree, tour progress and one-shot milestones
+    tech: tech ? tech.toJSON() : null,
+    tutorial: tutorial ? tutorial.toJSON() : null,
+    milestones: milestones ? milestones.toJSON() : null,
   };
 }
 
@@ -84,7 +90,9 @@ export function captureGame({ seed, districts, net, econ, fleet, dem, service = 
 // caller then re-registers anchors (districts' are re-derived here, portals
 // come from the map) and rebuilds the lane graph.
 export function applyGame(save, { districts, net, graph, econ, fleet, dem, service = null }) {
-  if (!save || save.v !== SAVE_VERSION) return false;
+  // v4 = current; v3 accepted as legacy (no tech/tutorial/milestones blobs —
+  // the caller restores those with defaults: gating off, tour not started)
+  if (!save || (save.v !== SAVE_VERSION && save.v !== 3)) return false;
 
   restoreSegments(net, save.segments ?? []);
 

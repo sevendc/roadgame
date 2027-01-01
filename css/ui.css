@@ -445,6 +445,31 @@ body.ui-hidden #hud { visibility: hidden; }
 #techdialog .tech-free { font-size: 10.5px; color: var(--dim); margin-bottom: 8px; }
 #techdialog .tech-note { font-size: 10px; color: var(--dim); margin-top: 4px; }
 
+/* --- tutorial dialog (tutorial.md §5) — non-modal, top-center ---------------- */
+#tutorial {
+  position: absolute; top: 64px; left: 50%; transform: translateX(-50%);
+  z-index: var(--z-panel, 30);
+  pointer-events: none; width: min(520px, 92vw);
+}
+#tutorial .tut-inner {
+  pointer-events: auto;
+  background: rgba(16, 22, 28, 0.94);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 10px 14px;
+  color: #cdd6dd; font-size: 12.5px; line-height: 1.45;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+}
+#tutorial .tut-step { font-size: 10px; letter-spacing: 1.5px; color: var(--muted); margin-bottom: 2px; }
+#tutorial .tut-text { color: #e8eef2; }
+#tutorial .tut-actions { display: flex; gap: 8px; margin-top: 8px; }
+#tutorial .tut-actions button {
+  background: var(--accent-bg); border: 1px solid var(--accent); color: #fff;
+  border-radius: var(--radius-sm); padding: 4px 14px; cursor: pointer; font-size: 12px;
+}
+#tutorial .tut-skip { background: transparent; border-color: var(--border-strong); color: var(--muted); }
+#tutorial .tut-skip:hover { color: #fff; }
+
 /* --- pause pill (compact, per ui-overhaul.md §8) ------------------------------- */
 #pausemenu {
   position: absolute; top: 66px; left: 50%; transform: translateX(-50%);

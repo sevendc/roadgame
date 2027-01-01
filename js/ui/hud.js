@@ -21,7 +21,7 @@ const HINTS = {
 
 import { assetURL } from '../core/assets.js';
 
-export function createHUD(onToolChange, onSpeedChange, onToast = null) {
+export function createHUD(onToolChange, onSpeedChange, onToast = null, techState = null) {
   const root = document.getElementById('hud');
 
   // small version badge in the topbar — package.json is the single source of
@@ -164,11 +164,12 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null) {
   const replaceToggleEl = roadGroup.querySelector('#replace-toggle');
   const roadModesEl = roadGroup.querySelector('#road-modes');
 
-  // --- tech gating (tutorial.md §2 hook, ui-overhaul.md §8) ---------------------
-  // Gated = false in normal play (the tutorial turns it on); the predicate is
-  // the single source of truth for the road/lot lists. Locked cards stay
-  // clickable — the click opens the tech tree focused on that node instead.
-  const tech = createTech();
+  // --- tech gating (tutorial.md §2 hook, ui-overhaul §8) ---------------------
+  // Gated on fresh games with the tutorial active (main.js passes the state);
+  // restored saves / skipped tours = veteran mode (everything unlocked). The
+  // predicate is the single source of truth for the road/lot lists. Locked
+  // cards stay clickable — the click opens the tech tree focused on that node.
+  const tech = createTech(techState ?? {});
 
   function openTechDialog(focusKey = null) {
     const render = () => {

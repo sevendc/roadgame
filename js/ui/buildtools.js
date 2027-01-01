@@ -402,7 +402,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       return;
     }
     onChange();
-    onAction?.('build'); // SFX hook (settings.md S2) — replace is a build action
+    onAction?.('build', type); // SFX hook (settings.md S2) — replace is a build action
     clearPreview();
     hud.toast?.(`Road replaced with ${def.name}${seg.locked ? '' : ` ($${cost.toLocaleString()})`}`, false);
   }
@@ -502,7 +502,7 @@ export function createBuildTools({ scene, camera, domElement, getState, econ, hu
       return null;
     }
     onChange();
-    onAction?.('build'); // SFX hook (settings.md S2)
+    onAction?.('build', ev.type); // SFX hook (settings.md S2) + tutorial trigger
     return res;
   }
 

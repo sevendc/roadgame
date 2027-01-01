@@ -63,6 +63,12 @@ try {
   // 1. boot
   const booted = await page.evaluate(() => !!window.__game && !!window.__game.net);
   check('game booted (window.__game present)', booted);
+  // 1a. tutorial (tutorial.md §2): `?seed=N` boots are the test/repro pin —
+  // they must NOT launch the tour (veteran mode: ungated, no panel)
+  check('seeded boot skips the tour (panel hidden, everything unlocked)',
+    await page.evaluate(() => document.getElementById('tutorial').hidden
+      && window.__game.hud.tech.gated === false
+      && window.__game.hud.tech.isUnlocked('street')));
   const pkgVersion = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')).version;
   const versionText = await page.evaluate(() => document.getElementById('version')?.textContent);
   check('UI shows the package.json version', versionText === `v${pkgVersion}`);
@@ -867,6 +873,13 @@ try {
   }));
   check('reset clears the autosave and boots a fresh city',
     fresh.restored === false && !fresh.saved && fresh.menuHidden);
+  // the reset reload drops ?seed → a fresh city starts the guided tour again —
+  // skip back to veteran mode so the later sections see ungated tools
+  if (await page.evaluate(() => !document.getElementById('tutorial').hidden)) {
+    await page.click('#tutorial .tut-skip');
+    check('post-reset tour skipped (veteran mode)', await page.evaluate(() =>
+      document.getElementById('tutorial').hidden && !window.__game.hud.tech.gated));
+  }
 
   // 15. settings dialog (settings.md S1/S2): presets + toggles live-apply to
   //     the renderer, volumes persist, and the dialog survives a reload round.
@@ -1201,6 +1214,32 @@ try {
   check('no bitmap-texture requests (procedural textures at boot)', texFetches === 0);
   check('no browser errors at end', errors.length === 0);
   if (errors.length) errors.forEach((e) => console.error('   ', e));
+
+  // 17. guided tour on a FRESH game (no ?seed): welcome → Next → gated tools;
+  // skip = veteran mode. Own browser context: a fresh profile has no autosave.
+  const page2 = await browser.newContext().then((c) => c.newPage());
+  const errs2 = [];
+  page2.on('pageerror', (e) => errs2.push(e.message));
+  await page2.goto(`http://localhost:${PORT}/`, { waitUntil: 'networkidle' });
+  await page2.waitForFunction(() => window.__game?.net, null, { timeout: 15000 });
+  check('fresh (no-seed) boot shows the welcome chapter',
+    await page2.evaluate(() => !document.getElementById('tutorial').hidden
+      && /Welcome to Road Planner/.test(document.querySelector('#tutorial .tut-text')?.textContent ?? '')));
+  check('tour active = tech tree gated (street locked, dirt free)',
+    await page2.evaluate(() => window.__game.hud.tech.gated
+      && !window.__game.hud.tech.isUnlocked('street')
+      && window.__game.hud.tech.isUnlocked('dirt')));
+  await page2.click('#tutorial .tut-next');
+  check('Next advances to the first-road chapter (waits for a dirt commit)',
+    await page2.evaluate(() => document.querySelector('#tutorial .tut-text')?.textContent?.includes('Dirt road tool')));
+  await page2.click('#tutorial .tut-skip');
+  check('skip = veteran mode: panel gone, everything unlocked',
+    await page2.evaluate(() => document.getElementById('tutorial').hidden
+      && window.__game.hud.tech.gated === false
+      && window.__game.hud.tech.isUnlocked('street')));
+  check('tour page: no browser errors', errs2.length === 0);
+  if (errs2.length) errs2.forEach((e) => console.error('   ', e));
+  await page2.context().close();
 } finally {
   await browser.close();
   server.close();

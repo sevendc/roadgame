@@ -904,6 +904,30 @@ the jam re-emerges after ~20 sim-minutes of load).
   (tow-hitched / tow-delivered / tow-contract-void / tow-unreachable) — the
   `unspecified` noise in the repro log was the municipal tow cycle.
 
+### Lane changes — multi-lane edges actually get used (done 2027-01-01)
+Follow-up to the highway fix: cars queued in ONE lane of a 2-lane highway
+while the adjacent lane stayed empty for the whole edge. Two causes, both
+fixed in traffic.js:
+- **Entry funnelling**: the lane pickers' tie-breaks ("most room at the
+  start" / "fewest cars near the start") kept the FIRST lane on a tie, so
+  whenever the queue tail was downstream of the entry both lanes looked
+  equally free and every entering car took lane 0. Both tie-breaks now
+  break randomly (and `pickLane` looks 30 m deep instead of 20).
+- **No mid-edge lane changes**: cars never moved over. New `laneChanges`
+  pass (before Phase B): an impeded car (slow + leader closer than a
+  comfortable stop) scans adjacent lanes from the LIVE fleet — bumper gaps
+  ahead/behind, connector landings counted as occupants — and moves over
+  when the target lane is clearly freer (gap > 2× current + 4, no one
+  within 6 m behind, room for its speed). 4 s per-car cooldown prevents
+  weaving; skipped while holding a junction slot, near the box, or on the
+  final approach. All inputs are live scans because container buckets are
+  stale pre-Phase-B (`findLeader`'s `_mark` convention would see them as
+  empty).
+- Effect on the 40-min repro: the fleet stabilizes (~85 cars, ≤8 transient
+  stuck vs 196/79 before) and the interstate drains through both lanes.
+- **Tests**: `test/lanechange.test.mjs` (npm test): impeded car moves over
+  and gets past a lane-0 wall; entry picks spread over equal lanes.
+
 ---
 
 ## 1. Elevator Pitch

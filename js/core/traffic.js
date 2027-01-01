@@ -609,6 +609,78 @@ export function replanStuck(fleet, graph) {
   }
 }
 
+// --- lane changes (jam dissipation) -------------------------------------------
+// Cars never changed lanes mid-edge: combined with the "first lane wins"
+// tie-breaks in the lane pickers, every car entering an edge stacked into one
+// lane and the adjacent lane stayed empty along the whole edge (user bug
+// report: a 2-lane highway with a 1-lane queue). An impeded car with a
+// clearly freer adjacent lane moves over and zipper-merges at the queue tail.
+// Runs BEFORE Phase B, so all occupancy here comes from LIVE fleet scans —
+// the container buckets are stale at this point and findLeader treats them
+// as empty (its `_mark` convention).
+function laneChanges(fleet, graph) {
+  for (const car of fleet.cars) {
+    if (car.mode !== 'lane' || car.crossNode) continue;
+    const edge = graph.edges.get(car.edgeId);
+    if (!edge || edge.lanes.length < 2) continue;
+    if (fleet.simT - (car.laneChangeT ?? -99) < SIM.LC_CD) continue; // anti-weaving
+    // only when actually impeded by the car ahead
+    const vLim = Math.min(car.veh.maxSpeed, edge.speed);
+    if (car.v > vLim * 0.6) continue;
+    // not right at the junction box / final approach
+    const lane = edge.lanes[car.laneIdx];
+    if (!lane || car.s > lane.length - (edge.padTo ?? 0) - 6) continue;
+
+    // bumper-to-bumper gap ahead / behind for one lane of this edge, scanned
+    // from the live fleet (last-tick positions, 33 ms stale — margins absorb it)
+    const scan = (li) => {
+      let gapA = Infinity, gapB = Infinity;
+      for (const o of fleet.cars) {
+        if (o === car) continue;
+        const body = car.veh.length * 0.5;
+        if (o.mode === 'lane' && o.edgeId === edge.id && o.laneIdx === li) {
+          const ahead = o.s - o.veh.length - car.s;
+          const behind = car.s - (o.s + o.veh.length);
+          if (ahead >= -body && ahead < gapA) gapA = ahead;
+          if (behind >= -body && behind < gapB) gapB = behind;
+        } else if (o.mode === 'conn' && o.nextEdgeId === edge.id && o.nextLaneIdx === li) {
+          // a connector car lands at (padFrom + overshoot) — treat its landing
+          // spot as an occupant of the target lane
+          const landS = (edge.padFrom ?? 0) + Math.max(0, o.s - o.conn.length);
+          const ahead = landS - o.veh.length - car.s;
+          const behind = car.s - (landS + o.veh.length);
+          if (ahead >= -body && ahead < gapA) gapA = ahead;
+          if (behind >= -body && behind < gapB) gapB = behind;
+        }
+      }
+      if (gapA === Infinity) gapA = Math.max(0, lane.length - (edge.padTo ?? 0) - car.s);
+      return { gapA, gapB };
+    };
+
+    const cur = scan(car.laneIdx);
+    // impeded = the leader in my lane is closer than a comfortable stop
+    if (cur.gapA > Math.max(SIM.S0 + 4, car.v * 0.9)) continue;
+
+    // most room ahead in an adjacent lane, without cutting anyone off
+    let best = -1, bestGap = 0;
+    for (let li = 0; li < edge.lanes.length; li++) {
+      if (li === car.laneIdx) continue;
+      if (!edge.lanes[li]) continue;
+      const { gapA, gapB } = scan(li);
+      if (gapA > bestGap
+          && gapA > car.veh.length + SIM.S0 + car.v * 1.2
+          && gapB > 6) {
+        best = li; bestGap = gapA;
+      }
+    }
+    // move over only for a real improvement (no ping-ponging between equals)
+    if (best >= 0 && bestGap > cur.gapA * 2 + 4) {
+      car.laneIdx = best;
+      car.laneChangeT = fleet.simT;
+    }
+  }
+}
+
 // --- main step ---------------------------------------------------------------
 
 export function trafficStep(fleet, graph, dt, hooks = {}) {
@@ -709,6 +781,10 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
       }
     }
   }
+
+  // lane changes (jam dissipation): before Phase B so the containers bucket
+  // the car into its new lane in the same tick
+  laneChanges(fleet, graph);
 
   // Phase B: container bookkeeping (cars sorted into lane/connector lists)
   fleet.used.length = 0;

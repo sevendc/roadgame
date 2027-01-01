@@ -605,7 +605,7 @@ function hitchCar(state, fleet, graph, net, truck, edge, lane) {
     // contract is void; the dispatch scan re-sends while the car still needs
     // a tow (the regen gate is lifted with the flag)
     if (target) target.towEnRoute = null;
-    despawn(fleet, truck);
+    despawn(fleet, truck, 'tow-contract-void');
     return;
   }
   // hitch: the stranded car object despawns; the snapshot keeps the ORIGINAL
@@ -619,7 +619,7 @@ function hitchCar(state, fleet, graph, net, truck, edge, lane) {
     exitTrip: target.exitTrip,
     freeFlowTime: target.freeFlowTime,
   };
-  despawn(fleet, target);
+  despawn(fleet, target, 'tow-hitched');
   truck.service.cargo = cargo;
   // deliver to the nearest FUEL station with a route, else the nearest portal
   // (the depot is not a drop point — it has no pumps; fuel.md F4)
@@ -653,7 +653,7 @@ function hitchCar(state, fleet, graph, net, truck, edge, lane) {
   // nothing reachable from here (should be rare): put the car back on the
   // shoulder and void the contract — the scan re-dispatches later
   restrandCargo(fleet, cargo, edge, lane);
-  despawn(fleet, truck);
+  despawn(fleet, truck, 'tow-unreachable');
 }
 
 // nearest portal with a route from `fromKey` (the no-station delivery target)
@@ -749,7 +749,7 @@ function dropCargo(state, fleet, graph, net, econ, truck, edge, lane) {
     depot.log.push(fleet.simT);
     earn(econ, TOW_FEE, 'tow');
   }
-  despawn(fleet, truck);
+  despawn(fleet, truck, 'tow-delivered');
 }
 
 // --- the push guy (owner idea 2026-12-28, fuel.md §F3) --------------------------

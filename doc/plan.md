@@ -869,6 +869,41 @@ forever while the "!" bubbles stack up.
 - **Tests**: smoke §7b (stalled car re-routes around a jammed maneuver,
   unstalled car doesn't, cooldown holds, dead-end U-turn plan is kept).
 
+### Highway slot deadlock — prio grants must respect exit space (done 2027-01-01)
+User bug report: the interstate jammed solid nose-to-tail in BOTH directions
+(75 cars at 0.6 m/s) while one-way cross streets queued at its junctions.
+Reproduced headlessly from the shared state link (`test/debug-highway.mjs`
++ `debug-salvage*.mjs` — the link's gzip stream was corrupted in transit,
+so the network/districts were salvaged and the fleet rebuilt from demand;
+the jam re-emerges after ~20 sim-minutes of load).
+- **Root cause**: the highway `prio` grant skipped *both* the conflict check
+  AND `exitSpaceOk` — a highway car could claim a crossing slot whose landing
+  edge was a full 1-lane one-way street, then sit at the junction box holding
+  that slot (observed: 99 s+ of `slotWaitT`) while `tryTransition` refused the
+  landing. The crossing slot serializes its whole start arm, so the queue
+  behind it (also highway traffic) could never be granted — the interstate
+  filled up in both directions.
+- The dedicated safety valve made it worse: the "lost exit space → release
+  the slot after 2 s" exit-hold release was gated `edge.type !== 'highway'`,
+  i.e. exactly the granted-and-stuck highway car could never release.
+- `replanStuck` couldn't help the frozen cars: they held slots
+  (`crossNode` set) and were skipped.
+- **Fixes** (traffic.js): (1) `exitSpaceOk` is now mandatory for EVERY grant —
+  highway prio still skips the conflict check (through movements merge
+  freely), but never claims a slot into a full edge; (2) the exit-hold
+  release applies to highway edges too. Effect: a highway car facing a full
+  exit queues at its own stop line as a normal line-queuer (slot-free, so
+  the arm isn't serialized and `replanStuck` can act on it), and the exit
+  one-way grid meters the highway instead of deadlocking it. Verified on the
+  40-min repro: highway back to 11 m/s with cong 0.69 (was 0.6 m/s / 0.98),
+  zero global stalls; the remaining queues are ordinary moving congestion.
+- **Tests**: `test/highway.test.mjs` (npm test): no grant while the exit is
+  full → no arm serialization; exit cleared → grant + crossing completes;
+  a granted highway car whose exit space is lost releases its slot after 2 s.
+- Also labeled the tow-truck despawns in `fleet.despawnLog`
+  (tow-hitched / tow-delivered / tow-contract-void / tow-unreachable) — the
+  `unspecified` noise in the repro log was the municipal tow cycle.
+
 ---
 
 ## 1. Elevator Pitch
@@ -1348,12 +1383,11 @@ generation and the composer, so most of this is renderer/material work:
       terrain, asphalt, roofs, facades; no external asset dependency —
       **landed as its own feature chain: [noisetex.md](noisetex.md)** (seed
       recipes + tonemaps, replaces the ComfyUI PNG pipeline entirely)
-- [ ] **Bump maps** — normal/height maps on the textured surfaces above
-      *(also in noisetex.md P4 — the height channel falls out of every
-      recipe for free)*
-- [ ] **Tone mapping** — ACES-style tone mapping + exposure control
-- [ ] **Specular highlights** — roughness/metalness on roads, water, roofs
-      (sun glint on asphalt, station glass, car paint)
+- [x] **Bump maps** — normal/height maps on the textured surfaces above
+      *(done via noisetex.md P4 — every recipe ships a normal map; ⚙ toggle,
+      off = zero cost)*
+- [x] **Tone mapping** — ACES-style tone mapping + exposure control *(P4: renderer.toneMapping read by the composer's OutputPass, ⚙ opt-in toggle, default off — exposure slider can follow)*
+- [ ] **Specular highlights** — roughness/metalness on roads, water, roofs (sun glint on asphalt, station glass, car paint)
 - [ ] **Volumetric fog** — distance + height fog in the composer
 - [ ] **Volumetric clouds** — drifting cloud layer; may double as the fix
       for the known-issue ugly mountain cones (shadow the skyline)

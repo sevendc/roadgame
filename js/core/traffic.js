@@ -799,7 +799,10 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
         // line-queuer (it re-grants when the exit clears). Past the line the
         // car is committed and proceeds — revoking there would strand it
         // inside the pad (it cannot reverse).
-        if (car.crossNode && edge.type !== 'highway' && distToStop > 0 &&
+        // (Applies to HIGHWAY edges too: their prio grant used to skip the
+        // exit check AND this release — a granted car with a full one-way exit
+        // held its slot for 99+ s and serialized its whole start arm.)
+        if (car.crossNode && distToStop > 0 &&
             !exitSpaceOk(fleet, graph, car.route[car.edgeIdx + 1], car.veh.length)) {
           if (distToStop < gap) { gap = Math.max(distToStop, 0.05); dV = car.v; } // hold at the line
           car.exitHoldT = (car.exitHoldT ?? 0) + dt;
@@ -833,7 +836,13 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
             const prio = edge.type === 'highway';
             // starvation guard: yield to a car with an active priority window
             const yielding = !prio && starvedBy(fleet, graph, edge.to, car, edge.id, nextEdgeId);
-            if (readyToCross && !yielding && (prio || (canJoin(graph, node, movKey) && exitSpaceOk(fleet, graph, nextEdgeId, car.veh.length)))) {
+            // exit space is mandatory for EVERY grant — a slot into a full
+            // edge parks its holder at the junction box holding the whole
+            // start arm (reproduced deadlock: the highway prio grant used to
+            // skip this check and the highway jammed solid). Highway prio
+            // still skips the conflict check (through movements merge freely).
+            const exitOk = exitSpaceOk(fleet, graph, nextEdgeId, car.veh.length);
+            if (readyToCross && !yielding && exitOk && (prio || canJoin(graph, node, movKey))) {
               node.crossing.set(car.id, movKey);
               car.crossNode = node;
               car.movKey = movKey;

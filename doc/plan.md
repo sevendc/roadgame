@@ -1379,7 +1379,7 @@ toggleable** in the ⚙ dialog (settings.md S1 knobs + presets — off means
 zero rendering cost, toggles live-apply). The engine already owns texture
 generation and the composer, so most of this is renderer/material work:
 
-- [ ] **Noise-based textures** — procedural (value/simplex) noise albedo for
+- [x] **Noise-based textures** — procedural (value/simplex) noise albedo for
       terrain, asphalt, roofs, facades; no external asset dependency —
       **landed as its own feature chain: [noisetex.md](noisetex.md)** (seed
       recipes + tonemaps, replaces the ComfyUI PNG pipeline entirely)

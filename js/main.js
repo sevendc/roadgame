@@ -35,6 +35,7 @@ import { captureGame, applyGame, encodeSave, decodeSave } from './core/savegame.
 import { createSettings } from './core/settings.js';
 import { createAudio } from './ui/audio.js';
 import { createPropertiesDialog } from './ui/properties.js';
+import { setBumpMaps } from './render/proctex.js';
 
 // --- renderer / scene -------------------------------------------------------
 const app = document.getElementById('app');
@@ -145,37 +146,47 @@ aoPass.configuration.intensity = 4.0; // grounded contacts, still soft (README: 
 // every transparent object here (water, zone overlay, bubbles) has depthWrite
 // disabled, so skip N8AO's extra transparency pass and its extra scene renders
 aoPass.configuration.transparencyAware = false;
-// gammaCorrection stays on (no OutputPass behind it); tone mapping stays default
+// gammaCorrection stays OFF in the new chain: the OutputPass at the end does
+// the sRGB encode (art-pipeline.md §AO allows exactly this pattern), and it is
+// also what performs renderer.toneMapping when the ⚙ ACES toggle is on (M5).
+aoPass.configuration.gammaCorrection = false;
 composer.addPass(aoPass);
+const outputPass = new OutputPass();
+composer.addPass(outputPass);
 const smaaPass = new SMAAPass(window.innerWidth * renderer.getPixelRatio(), window.innerHeight * renderer.getPixelRatio());
 composer.addPass(smaaPass);
 
-// AO toggle (settings.md S1): N8AO's own gammaCorrection provides the final
-// sRGB encode (doc/art-pipeline.md), so simply disabling the pass would leave
-// the frame linear. When AO is OFF the chain becomes RenderPass → OutputPass
-// (sRGB) → SMAA — same look, zero AO cost. aoPass is kept alive so re-enabling
-// restores its exact tuning. Rare, user-initiated: a one-frame hitch is fine.
+// AO toggle (settings.md S1): N8AO composites AO over the scene render; the
+// sRGB encode / tone mapping lives in outputPass for BOTH chains, so swapping
+// aoPass for a plain RenderPass changes nothing else. aoPass is kept alive so
+// re-enabling restores its exact tuning. Rare, user-initiated: a one-frame
+// hitch is fine.
 const FOG_DEFAULT = 3800; // keep in sync with scene.fog below
 let plainPasses = null; // lazily created AO-off chain
 function setAoEnabled(on) {
   if (on) {
-    composer.passes = [aoPass, smaaPass];
+    composer.passes = [aoPass, outputPass, smaaPass];
     return;
   }
   if (!plainPasses) {
     const renderPass = new RenderPass(scene, cam.camera);
-    const outputPass = new OutputPass();
     plainPasses = [renderPass, outputPass, smaaPass];
   }
   composer.passes = plainPasses;
 }
 
-// --- graphics settings application (settings.md S1) ---------------------------
+// --- graphics settings application (settings.md S1 + noisetex.md P4) ----------
 // Called on every gfx change (subscribed after createSettings below) and once
 // at boot. resScale multiplies the (capped) device pixel ratio.
 function applyGfx(g) {
   setAoEnabled(g.ao);
   cityFx.waterFx.setReflections(g.waterRefl);
+  // bump maps (P4): normal maps from the recipes, toggleable live (zero cost off)
+  setBumpMaps(g.bumpMaps);
+  // ACES tone mapping (M5 slice): renderer.toneMapping is read by outputPass —
+  // NoToneMapping keeps today's look (opt-in toggle)
+  renderer.toneMapping = g.toneMap ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+  renderer.toneMappingExposure = 1.0;
   const pr = Math.min(window.devicePixelRatio, 2) * g.resScale;
   renderer.setPixelRatio(pr);
   composer.setPixelRatio(pr);

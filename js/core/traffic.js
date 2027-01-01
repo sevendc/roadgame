@@ -21,6 +21,7 @@ const SIM = {
   REQ_DIST: 26,  // distance at which a car starts slowing for a junction
   GRANT_DIST: 12,// distance from the stop line at which a car may claim a slot
   EXIT_CLEAR: 6, // free length needed on the exit edge beyond the landing point (m)
+  LC_CD: 4,      // lane-change cooldown per car (s) — anti-weaving
 };
 
 // --- fuel (fuel.md F1) ---------------------------------------------------------
@@ -184,6 +185,10 @@ export function spawnCar(fleet, graph, typeKey, route, freeFlowTime, fromKey, to
 
 // choose the entry lane with the most room at the start (scans the live fleet,
 // because lane.cars is only fresh right after trafficStep). -1 = blocked.
+// Ties break RANDOMLY: with a "first lane wins" tie-break, every car entering
+// an edge whose lanes are equally free stacked into lane 0 and the adjacent
+// lane stayed empty for the whole edge (user bug report: 2-lane highway with
+// a 1-lane queue).
 export function chooseEntryLane(fleet, edge, carLen) {
   let best = 0, bestGap = -1;
   for (let li = 0; li < edge.lanes.length; li++) {
@@ -192,13 +197,14 @@ export function chooseEntryLane(fleet, edge, carLen) {
       if (c.mode !== 'lane' || c.edgeId !== edge.id || c.laneIdx !== li) continue;
       if (c.s < 15) gap = Math.min(gap, c.s - c.veh.length);
     }
-    if (gap > bestGap) { bestGap = gap; best = li; }
+    if (gap > bestGap || (gap === bestGap && Math.random() < 0.5)) { bestGap = gap; best = li; }
   }
   if (bestGap < carLen + 2.5) return -1; // entry blocked
   return best;
 }
 
-// pick the lane with the shortest queue near its start
+// pick the lane with the shortest queue near its start (tie → random, same
+// reasoning as chooseEntryLane)
 function pickLane(fleet, edge) {
   let best = 0, bestCount = Infinity;
   for (let li = 0; li < edge.lanes.length; li++) {
@@ -206,9 +212,9 @@ function pickLane(fleet, edge) {
     // stale container (not rebuilt this tick) = no cars on it
     let n = 0;
     if (lane._mark === fleet.tick) {
-      for (const c of lane.cars) if (c.s < 20) n++;
+      for (const c of lane.cars) if (c.s < 30) n++;
     }
-    if (n < bestCount) { bestCount = n; best = li; }
+    if (n < bestCount || (n === bestCount && Math.random() < 0.5)) { bestCount = n; best = li; }
   }
   return best;
 }

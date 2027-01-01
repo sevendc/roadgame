@@ -51,12 +51,10 @@ plan degrades gracefully when it isn't (§6).
   - Fog distance (`scene.fog`) doubles as a cheap draw-distance lever.
 - **Hook pattern**: `main.js` exposes game hooks (`hooks.onGrow` fired by the
   growth engine) — the same one-shot hook list is where SFX events hang off.
-- **ComfyUI driver**: `scripts/gen-textures.mjs` already speaks the ComfyUI
-  HTTP API (`/prompt` → `/history/{id}` → `/view`) and writes an asset
-  manifest per [art-pipeline.md](art-pipeline.md) — music generation reuses
-  the driver, not the texture prompts. *(Note: the texture script is being
-  retired by [noisetex.md](noisetex.md) — revive its ComfyUI HTTP driver
-  from git history for `gen-music.mjs`.)*
+- **ComfyUI driver**: `scripts/gen-music.mjs` speaks the ComfyUI
+  HTTP API (`/prompt` → `/history/{id}` → `/view`) for the music set
+  ([music.md](music.md)). The old texture driver (`gen-textures.mjs`) is
+  retired — textures are procedural ([noisetex.md](noisetex.md)).
 
 ## 3. The dialog (`js/ui/properties.js`, new)
 

@@ -197,8 +197,8 @@ for (const t of playlist) overrides[t.file] = dataURL(t.file, 'audio/ogg');
 for (const f of existsSync(path.join(ROOT, 'assets/sfx')) ? readdirSync(path.join(ROOT, 'assets/sfx')) : []) {
   if (f.endsWith('.ogg')) overrides[`assets/sfx/${f}`] = dataURL(`assets/sfx/${f}`, 'audio/ogg');
 }
-// textures referenced by the bundled source: full paths AND bare filenames
-// (roadTex maps / loadTexture callers pass 'gravel.png' style names)
+// textures are procedural now (noisetex.md P3) — no bitmap texture assets
+// remain; the export only embeds audio + playlist + package.json data.
 const usedTex = new Set();
 for (const m of MODULE_SRC.matchAll(/assets\/textures\/([A-Za-z0-9_./-]+?\.(?:png|jpg))/g)) usedTex.add(m[1]);
 for (const m of MODULE_SRC.matchAll(/['"]([A-Za-z0-9_.-]+\.(?:png|jpg))['"]/g)) usedTex.add(m[1]);
@@ -240,4 +240,4 @@ const outPath = path.join(ROOT, outName);
 writeFileSync(outPath, html);
 const mb = (statSync(outPath).size / 1048576).toFixed(1);
 log(`${outName} — ${mb} MB — ${order.length} modules inlined, ${Object.keys(overrides).length} assets embedded`);
-log('double-click it, or open file://… in a browser (music + textures + saves all work)');
+log('double-click it, or open file://… in a browser (music + saves all work; textures are generated at boot)');

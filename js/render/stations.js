@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { groundHeight } from '../core/terrain.js';
 import { projectPointPath } from '../core/math2d.js';
-import { assetURL } from '../core/assets.js';
+import { procTexture, setBump } from './proctex.js';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 import { createGasStation, createDepot } from './houses.js';
 import { ribbonGeometry } from './citymesh.js';
@@ -19,17 +19,15 @@ const PLINTH_MAT = new THREE.MeshLambertMaterial({ color: 0x8f8a80 });
 // box needs a higher repeat (BoxGeometry UVs span 0..1 per face); the
 // driveway ribbon uses world-affine UVs — repeat 1, same tiling as roads.
 const TEX_APRON = (() => {
-  const tex = new THREE.TextureLoader().load(assetURL('assets/textures/asphalt.png'));
+  const tex = procTexture('asphalt');
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(3, 2);
-  tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
 })();
 const TEX_DRIVE = (() => {
-  const tex = new THREE.TextureLoader().load(assetURL('assets/textures/asphalt.png'));
+  const tex = procTexture('asphalt');
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
 })();
@@ -78,7 +76,11 @@ const MATS = {
   door: () => new THREE.MeshLambertMaterial({ color: 0x6b4a35 }),
   concrete: () => new THREE.MeshLambertMaterial({ color: 0xffffff }),
   // the asphalt texture is very dark — over-unity tint like the road ribbons
-  asphalt: () => new THREE.MeshLambertMaterial({ map: TEX_APRON, color: new THREE.Color(2.0, 2.05, 2.1) }),
+  asphalt: () => {
+    const mat = new THREE.MeshLambertMaterial({ map: TEX_APRON, color: new THREE.Color(2.0, 2.05, 2.1) });
+    setBump(mat, 'asphalt', 0.6);
+    return mat;
+  },
 };
 
 export function createStationRenderer(scene) {

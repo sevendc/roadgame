@@ -42,6 +42,8 @@ export function createPropertiesDialog({ settings, audio }) {
           <div class="prop-row"><span>Preset</span><span class="prop-chips" id="gfx-presets"></span></div>
           <label class="prop-row"><span>Antialias.</span><span class="prop-chips" id="gfx-ao"></span></label>
           <label class="prop-row"><span>Water refl.</span><span class="prop-chips" id="gfx-refl"></span></label>
+          <label class="prop-row"><span>Bump maps</span><span class="prop-chips" id="gfx-bump"></span></label>
+          <label class="prop-row"><span>ACES tone</span><span class="prop-chips" id="gfx-tone"></span></label>
           <label class="prop-row"><span>Resolution</span><input type="range" id="gfx-res" min="50" max="200" step="10"><b id="gfx-res-val"></b></label>
           <label class="prop-row"><span>View dist.</span><input type="range" id="gfx-fog" min="200" max="4000" step="100"><b id="gfx-fog-val"></b></label>
           <div class="prop-section">AUDIO</div>
@@ -106,6 +108,8 @@ export function createPropertiesDialog({ settings, audio }) {
       // on/off toggle pairs (single chip that flips, shows the current state)
       const aoEl = el.querySelector('#gfx-ao');
       const reflEl = el.querySelector('#gfx-refl');
+      const bumpEl = el.querySelector('#gfx-bump');
+      const toneEl = el.querySelector('#gfx-tone');
       const mkToggle = (el2, key, kname, label) => {
         const b = chipBtn(`${key ? '✔' : '✕'} ${label}`, `${label} is ${key ? 'ON' : 'OFF'} — click to turn ${key ? 'off' : 'on'}`, key ? 'active' : '');
         b.addEventListener('click', () => manualGfx({ [kname]: !key }));
@@ -113,6 +117,8 @@ export function createPropertiesDialog({ settings, audio }) {
       };
       mkToggle(aoEl, g.ao, 'ao', 'AO');
       mkToggle(reflEl, g.waterRefl, 'waterRefl', 'Reflections');
+      mkToggle(bumpEl, g.bumpMaps, 'bumpMaps', 'Bump maps');
+      mkToggle(toneEl, g.toneMap, 'toneMap', 'ACES');
       // sliders
       const res = el.querySelector('#gfx-res');
       const resVal = el.querySelector('#gfx-res-val');

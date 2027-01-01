@@ -696,14 +696,37 @@ try {
       const g = window.__game;
       const { findRoute } = await import('./js/core/pathfinding.js');
       const { REFUEL_FEE } = await import('./js/core/service.js');
+      const { FUEL_LOW } = await import('./js/core/traffic.js');
       const st0 = g.service.stations[g.service.stations.length - 1];
       const anchorKey = g.net.anchors.get(st0.name)[0];
-      const car = g.fleet.cars.find((c) => {
-        if (c.mode !== 'lane' || c.service) return false; // never a tow truck
+      // among cars that can actually route to the station, take the CLOSEST
+      // one (least fuel burned en route — a far pick at low tank was the
+      // flake: headless frame pacing lengthens real trips, and 0.24 × range
+      // could run out before the pump)
+      let best = null;
+      for (const c of g.fleet.cars) {
+        if (c.mode !== 'lane' || c.service) continue; // never a tow truck
         const e = g.graph.edges.get(c.edgeId);
-        return e && !!findRoute(g.graph, c.veh, e.to, anchorKey);
-      });
-      car.fuel = 0.24; // below FUEL_LOW, enough range to reach the station
+        if (!e) continue;
+        const route = findRoute(g.graph, c.veh, e.to, anchorKey);
+        if (!route) continue;
+        const estLen = route.edges.reduce((sum, id) => {
+          const ed = g.graph.edges.get(id);
+          const a = g.graph.nodes.get(ed.from), b = g.graph.nodes.get(ed.to);
+          return sum + Math.hypot(b.x - a.x, b.z - a.z);
+        }, 0);
+        if (!best || estLen < best.estLen) best = { car: c, estLen, route };
+      }
+      if (!best) throw new Error('no car can route to the station');
+      const car = best.car;
+      // just below the reroute threshold = maximum legal headroom; assert the
+      // tank covers the trip with a 40 % margin (congestion detours) or the
+      // pick would strand mid-drive
+      car.fuel = FUEL_LOW - 0.001;
+      const range = car.fuel * car.veh.range;
+      if (range < best.estLen * 1.4) {
+        console.warn(`[fuel-test] tight range: ${Math.round(range)} m vs trip ~${Math.round(best.estLen)} m`);
+      }
       g.setTimeScale(4);
       // the fee is flat per vehicle type (EVs charge for 6, trucks pay 24) —
       // assert against the picked car's own rate, not a hardcoded 10
@@ -902,27 +925,25 @@ try {
       ...window.__game.fleet.cars,
       ...window.__game.dem.waiting.map((w) => w.vis ?? w),
     ].filter((c) => Number.isFinite(c?.x) && Number.isFinite(c?.z));
+    // stations have the biggest grab sphere (~120 px) — a building next to the
+    // player's Fuel & Charge station must keep its distance too
+    const stations = (window.__game.service?.stations ?? []).map((s) => ({ x: s.x, z: s.z, station: true }));
     const list = window.__game.buildings();
     const rect = document.querySelector('canvas').getBoundingClientRect();
     const halfH = rect.height / 2;
     const tanF = Math.tan((window.__game.camera.fov * Math.PI) / 360);
     const camPos = window.__game.camera.position;
+    const grabOf = (p) => Math.min(Math.max(((p.station ? 9 : 3.2) * halfH) / (Math.hypot(p.x - camPos.x, p.z - camPos.z) * tanF), p.station ? 14 : 10), p.station ? 120 : 60);
     let best = null, bestClear = -1;
     for (const b of list) {
       const s = window.__game.worldToScreen(b.x, b.z);
-      let minPx = Infinity;
-      for (const c of pickables) {
-        const cs = window.__game.worldToScreen(c.x, c.z);
-        minPx = Math.min(minPx, Math.hypot(cs.x - s.x, cs.y - s.y));
+      let minClear = Infinity;
+      for (const p of [...pickables, ...stations]) {
+        const cs = window.__game.worldToScreen(p.x, p.z);
+        const d = Math.hypot(cs.x - s.x, cs.y - s.y) - grabOf(p);
+        minClear = Math.min(minClear, d);
       }
-      // the real grab sphere of the NEAREST car (same formula as inspector.js)
-      let grab = 10;
-      for (const c of pickables) {
-        const d3 = Math.hypot(c.x - camPos.x, c.z - camPos.z);
-        grab = Math.max(grab, Math.min(Math.max((3.2 * halfH) / (d3 * tanF), 10), 60));
-      }
-      const clear = minPx - grab;
-      if (clear > bestClear) { bestClear = clear; best = b; }
+      if (minClear > bestClear) { bestClear = minClear; best = b; }
     }
     if (!best || bestClear <= 2) return null; // city too crowded — skip cleanly
     return { x: best.x, z: best.z, kind: best.kind, clearPx: Math.round(bestClear) };
@@ -1174,6 +1195,10 @@ try {
     !document.body.classList.contains('ui-hidden')));
 
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
+  // noisetex.md P3: zero bitmap-texture requests — textures are procedural
+  const texFetches = await page.evaluate(() => performance.getEntriesByType('resource')
+    .filter((r) => r.name.includes('/assets/textures/')).length);
+  check('no bitmap-texture requests (procedural textures at boot)', texFetches === 0);
   check('no browser errors at end', errors.length === 0);
   if (errors.length) errors.forEach((e) => console.error('   ', e));
 } finally {

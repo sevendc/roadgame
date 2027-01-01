@@ -7,9 +7,12 @@
 > textures. The height channel comes out of the same evaluation, giving every
 > material a **bump map** for free.
 
-Status: **planned — not started** · Created 2026-12-29 (owner idea). Decisions
-below were confirmed with the project owner; revisit only if play-testing
-disagrees. Prior-art survey: [research-procedural-textures.md](research-procedural-textures.md).
+Status: **P1 + P2 + P3 + P4 done (2027-01-01)** — noise core, recipes + Node
+baker (owner-approved bake), runtime swap (all PNGs deleted, `gen-textures.mjs`
+retired, ComfyUI kept for music only), bump maps + ACES tone mapping toggle
+(M5 slice). Decisions below were confirmed with the project owner; revisit only
+if play-testing disagrees. Prior-art survey:
+[research-procedural-textures.md](research-procedural-textures.md).
 
 ## 1. Decisions (locked)
 

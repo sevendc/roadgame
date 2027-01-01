@@ -5,11 +5,11 @@
 import * as THREE from 'three';
 import { ROAD_TYPES, roadWidth } from '../data/roads.js';
 import { pathCum, samplePath, mulberry32 } from '../core/math2d.js';
-import { assetURL } from '../core/assets.js';
 import { height as heightField, groundHeight, setGroundGrid, isWater, waterLevel } from '../core/terrain.js';
 import { cellRect, parseCell } from '../core/districts.js';
 import { createWater } from './water.js';
 import { layoutDistrictBuildings } from './buildingLayout.js';
+import { procTexture, procNormal, setBump } from './proctex.js';
 
 // everything that sits ON the terrain samples the ground mesh's surface
 const terrainH = groundHeight;
@@ -21,13 +21,25 @@ export const SKY_HORIZON = 0xa9cbe8;
 
 // --- helpers -----------------------------------------------------------------
 
+// Procedural texture swap (noisetex.md P3): every former PNG name maps to a
+// recipe rendered at boot — no bitmap assets. `mirrored` is kept for call-site
+// compatibility, but a torus-tiling texture needs no mirror trick, so it only
+// changes the wrap mode.
 function loadTexture(file, repeatX = 1, repeatY = 1, mirrored = false) {
-  const tex = new THREE.TextureLoader().load(assetURL(`assets/textures/${file}`));
+  const name = file.replace(/\.png$/i, '');
+  const tex = procTexture(name);
   tex.wrapS = tex.wrapT = mirrored ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
+}
+
+// P4: attach the recipe's normal map to a Lambert material (the ⚙ "Bump maps"
+// toggle can detach it live — see proctex.js setBump). Returns the material.
+function bump(material, recipeName, scale = 1) {
+  material.normalMap = procNormal(recipeName);
+  setBump(material, recipeName, scale);
+  return material;
 }
 
 // --- scene setup ---------------------------------------------------------------
@@ -54,18 +66,17 @@ export function createCityScene(scene, districts) {
   // always sit exactly on the visible terrain
   setGroundGrid(SIZE, SEG, samples);
   groundGeo.computeVertexNormals();
-  // grass: raw texture + mirrored repeat tiling — organic detail with no seam
-  // blend bands and no visible repetition
-  const groundTex = new THREE.TextureLoader().load(assetURL('assets/textures/raw/grass.png'));
+  // grass: torus-tiling procedural texture — seamless everywhere, so plain
+  // repeat tiling needs no mirrored-repeat crutch (noisetex.md P3)
+  const groundTex = procTexture('grass');
   groundTex.wrapS = groundTex.wrapT = THREE.MirroredRepeatWrapping;
   groundTex.repeat.set(640, 640);
-  groundTex.colorSpace = THREE.SRGBColorSpace;
   groundTex.anisotropy = 8;
   const ground = new THREE.Mesh(
     groundGeo,
     // DoubleSide: the water's mirror camera looks at the world from below the
     // water plane, so an open height-field sheet would be backface-culled there
-    new THREE.MeshLambertMaterial({ map: groundTex, color: 0xdfe4d0, side: THREE.DoubleSide })
+    bump(new THREE.MeshLambertMaterial({ map: groundTex, color: 0xdfe4d0, side: THREE.DoubleSide }), 'grass', 0.5)
   );
   ground.receiveShadow = true;
   scene.add(ground);
@@ -426,7 +437,7 @@ function mountainGeometry(rand, radius, height) {
 
 function createMountains(scene) {
   const rand = mulberry32(1337);
-  const mat = new THREE.MeshLambertMaterial({ map: loadTexture('cliff.png', 3, 2), side: THREE.DoubleSide });
+  const mat = bump(new THREE.MeshLambertMaterial({ map: loadTexture('cliff.png', 3, 2), side: THREE.DoubleSide }), 'cliff', 1.2);
   const group = new THREE.Group();
   // Three overlapping rings (near ridges, mid range, far silhouette). Bases
   // overlap all the way around the horizon so no sky/background shows between
@@ -505,7 +516,7 @@ function createInterstateEdge(scene) {
 }
 
 function createTunnelPortals(scene) {
-  const rockMat = new THREE.MeshLambertMaterial({ map: loadTexture('cliff.png', 3, 2), side: THREE.DoubleSide });
+  const rockMat = bump(new THREE.MeshLambertMaterial({ map: loadTexture('cliff.png', 3, 2), side: THREE.DoubleSide }), 'cliff', 1.2);
   const frameMat = new THREE.MeshLambertMaterial({ map: loadTexture('cliff.png', 1, 1), color: 0x8f9296 });
   const darkMat = new THREE.MeshBasicMaterial({ color: 0x07090b });
   for (const side of [-1, 1]) {
@@ -1045,11 +1056,11 @@ function texFor(type) {
 // roads so locked/player seams resolve deterministically up to max zoom.
 function ribbonMaterial(type, locked, rough = 0) {
   const alpha = rough > 0;
-  const mat = new THREE.MeshLambertMaterial({
+  const mat = bump(new THREE.MeshLambertMaterial({
     map: texFor(type),
     side: THREE.DoubleSide,
     ...(alpha ? { transparent: true } : {}),
-  });
+  }), type === 'dirt' ? 'gravel' : 'asphalt', 0.6);
   // the asphalt texture is very dark — brighten with an over-unity tint so the
   // texture detail stays visible from the default camera
   const base = type === 'dirt' ? new THREE.Color(1.35, 1.25, 1.05) : new THREE.Color(2.0, 2.05, 2.1);
@@ -1456,7 +1467,7 @@ function assembleBuildings(scene, buildings) {
   };
   // one material per part-mat key; tinted pools get per-instance colors
   const mats = {
-    wall: { mat: new THREE.MeshLambertMaterial({ map: loadTexture('facade.png', 2, 2) }), tint: true, cast: true },
+    wall: { mat: bump(new THREE.MeshLambertMaterial({ map: loadTexture('facade.png', 2, 2) }), 'facade', 0.6), tint: true, cast: true },
     trim: { mat: new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cast: true },
     roof: { mat: new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cast: true },
     metal: { mat: new THREE.MeshLambertMaterial({ color: 0xffffff }), tint: true, cast: true },

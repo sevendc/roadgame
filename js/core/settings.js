@@ -17,6 +17,8 @@ export const DEFAULTS = {
     waterRefl: true,   // planar mirror pass (on today)
     resScale: 1,       // devicePixelRatio multiplier
     fogDist: null,     // null = renderer default (3800 m)
+    bumpMaps: true,    // procedural normal maps (noisetex.md P4; off = zero cost)
+    toneMap: false,    // ACES tone mapping via OutputPass — opt-in (M5 slice; changes the whole look)
   },
   audio: {
     master: 0.7,
@@ -27,11 +29,12 @@ export const DEFAULTS = {
 
 // Preset bundles (settings.md §3): each applies its keys, then individual
 // toggles override (and flip `preset` to 'custom'). Medium/High leave the
-// fog at the renderer default.
+// fog at the renderer default. toneMap stays off in every preset — it changes
+// the entire look and is opt-in (M5 slice).
 export const GFX_PRESETS = {
-  low: { ao: false, waterRefl: false, resScale: 0.75, fogDist: 1600 },
-  medium: { ao: true, waterRefl: false, resScale: 1, fogDist: null },
-  high: { ao: true, waterRefl: true, resScale: 1, fogDist: null },
+  low: { ao: false, waterRefl: false, resScale: 0.75, fogDist: 1600, bumpMaps: false },
+  medium: { ao: true, waterRefl: false, resScale: 1, fogDist: null, bumpMaps: true },
+  high: { ao: true, waterRefl: true, resScale: 1, fogDist: null, bumpMaps: true },
 };
 
 export function applyPreset(settingsStore, name) {

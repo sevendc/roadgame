@@ -564,10 +564,13 @@ try {
     for (const c of g.fleet.cars) {
       if (c.mode !== 'stranded') continue;
       const edge = g.graph.edges.get(c.parkEdgeId);
-      const lane = edge?.lanes[0];
+      // multi-lane edges: the car strands beside the lane it was IN
+      // (strandCar offsets by laneOffset(def, car.laneIdx)), not lane 0
+      const laneIdx = Math.min(c.laneIdx ?? 0, (edge?.lanes.length ?? 1) - 1);
+      const lane = edge?.lanes[laneIdx];
       if (!edge || !lane) { ok = false; break; }
       const pr = projectPointPath({ x: c.x, z: c.z }, lane.pts);
-      const off = laneOffset(ROAD_TYPES[edge.type], 0);
+      const off = laneOffset(ROAD_TYPES[edge.type], laneIdx);
       if (!(pr.d > off + 1.2 && pr.d < off + 2.2)) { ok = false; break; }
     }
     return ok;

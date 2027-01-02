@@ -18,6 +18,7 @@ import { createZoneTip } from './ui/zoneTip.js';
 import { createHUD } from './ui/hud.js';
 import { openDialog } from './ui/dialog.js';
 import { createLayers } from './ui/layers.js';
+import { clockLabel, phaseGlyph, dayOf } from './core/daycycle.js';
 import { createCongestionLayer } from './render/congestion.js';
 import { createFuelLayer } from './render/fuelLayer.js';
 import { createBuildTools } from './ui/buildtools.js';
@@ -634,6 +635,7 @@ function frame() {
       cars: fleet.cars.length,
       waiting: dem.waitingCount,
       incomePerMin: incomePerMin(econ),
+      clock: { time: clockLabel(fleet.simT), glyph: phaseGlyph(fleet.simT), day: dayOf(fleet.simT) },
     });
   }
 

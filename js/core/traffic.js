@@ -12,6 +12,7 @@ import { VEHICLE_TYPES } from '../data/vehicles.js';
 import { ROAD_TYPES, laneOffset } from '../data/roads.js';
 import { samplePath, clamp, segSegIntersect, projectPointPath, pathLength } from './math2d.js';
 import { findRoute } from './pathfinding.js';
+import { scaledRest } from './daycycle.js';
 
 const SIM = {
   S0: 2.0,       // IDM minimum standstill gap (m)
@@ -400,7 +401,7 @@ export function parkCar(fleet, car, edge, lane) {
   car.parkEdgeId = edge.id;
   car.parkNode = edge.to;
   car.returnDestNode = car.originNode;
-  car.parkUntil = fleet.simT + 6 + Math.random() * 8;
+  car.parkUntil = fleet.simT + scaledRest(fleet.simT, 6 + Math.random() * 8); // rush hour shortens rests
   car.x = r.x + (-r.tz) * off;
   car.z = r.z + (r.tx) * off;
   car.hx = r.tx; car.hz = r.tz;

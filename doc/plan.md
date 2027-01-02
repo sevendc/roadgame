@@ -1372,9 +1372,23 @@ traffic state → citymesh/vehicles (interpolated every frame)
       G3 (budding) done; **G4 (feedback/balance) deferred until after the
       feature milestones below** — the balance pass tunes the finished
       feature set, not a moving target
-- [ ] Demand generation + in-game clock + rush hour curve
+- [x] Demand generation + in-game clock + rush hour curve (done 2027-01-02)
+      `js/core/daycycle.js` (pure, Node-tested): 1 game day = 480 sim-s
+      (8 min at 1×, 1 min at 8×), a fresh game starts 07:00 (CLOCK_OFFSET),
+      the clock derives from fleet.simT — the savegame's top-level `simT` —
+      so saves/restores need no format change. `demandMultiplier(simT)` is a
+      smooth circular-bump curve over the 24 h ring: morning rush ≈1.8× at
+      08:00, evening ≈1.7× at 17:30, night trough ≈0.3× at 03:30, midday 1×.
+      Wiring: demand.js scales the portal spawn cadence by it (`r.t -=
+      dt*mult`) and divides resident rest times by it (`scaledRest`, incl.
+      traffic.js parkCar); the topbar clock chip (glyph ☀/☾ + HH:MM +
+      Day N) mirrors fleet.simT via hud.update. Deterministic f(simT),
+      tested in `test/daycycle.test.mjs` (curve shape/continuity/periodicity
+      + a deterministic `Math.random`-stubbed integration: portal spawn
+      attempts per game-hour run 35/20/6 for rush/midday/night). The E2E
+      asserts the chip mirrors the live sim clock and advances at 8×.
 - [ ] Intersections: priority rules → adaptive lights
-- [ ] Economy payouts, HUD stats
+- [x] Economy payouts, HUD stats
 
 ### Fuel & Service (planned — see [fuel.md](fuel.md))
 - [ ] Per-car fuel, Fuel & Charge stations, low-fuel reroute, towing + Service Depot

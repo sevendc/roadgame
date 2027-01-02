@@ -41,6 +41,9 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null, techState
     cars: document.getElementById('st-cars'),
     wait: document.getElementById('st-wait'),
     income: document.getElementById('st-income'),
+    time: document.getElementById('st-time'),
+    glyph: document.getElementById('st-glyph'),
+    day: document.getElementById('st-day'),
   };
   const toolbar = document.getElementById('toolbar');
   const trayEl = document.getElementById('tool-tray');
@@ -374,6 +377,12 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null, techState
     stats.wait.textContent = s.waiting;
     stats.wait.classList.toggle('warn', s.waiting > 0);
     stats.income.textContent = `+$${s.incomePerMin}/min`;
+    // in-game clock (plan.md M2): time of day + game day
+    if (s.clock) {
+      stats.time.textContent = s.clock.time;
+      stats.glyph.textContent = s.clock.glyph;
+      stats.day.textContent = s.clock.day;
+    }
   }
 
   function setBuildActions(undo, cancel) {

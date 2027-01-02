@@ -1210,6 +1210,32 @@ try {
   check('Esc brings the UI back', await page.evaluate(() =>
     !document.body.classList.contains('ui-hidden')));
 
+  // 20. clock + rush hour (plan.md M2): the topbar clock chip mirrors the
+  //     sim clock (hour-of-day + game day) and advances with fast-forward
+  const clock0 = await page.evaluate(async () => {
+    const { clockLabel, dayOf, phaseGlyph } = await import('./js/core/daycycle.js');
+    const t = window.__game.fleet.simT;
+    return {
+      time: document.getElementById('st-time')?.textContent,
+      day: document.getElementById('st-day')?.textContent,
+      glyph: document.getElementById('st-glyph')?.textContent,
+      expect: clockLabel(t),
+      expectDay: String(dayOf(t)),
+      expectGlyph: phaseGlyph(t),
+    };
+  });
+  check('clock chip mirrors the sim clock (time, day, phase glyph)',
+    clock0.time === clock0.expect && clock0.day === clock0.expectDay && clock0.glyph === clock0.expectGlyph,
+    JSON.stringify(clock0));
+  await page.evaluate(() => window.__game.setTimeScale(8));
+  await page.waitForTimeout(2500); // ≈ 20 sim-s ≈ 1 game-hour
+  await page.evaluate(() => window.__game.setTimeScale(1));
+  const clock1 = await page.evaluate(() => ({
+    time: document.getElementById('st-time')?.textContent,
+    day: document.getElementById('st-day')?.textContent,
+  }));
+  check('clock advances with fast-forward', clock1.time !== clock0.time && clock1.day === clock0.day);
+
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   // noisetex.md P3: zero bitmap-texture requests — textures are procedural
   const texFetches = await page.evaluate(() => performance.getEntriesByType('resource')

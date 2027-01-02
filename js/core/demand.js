@@ -21,6 +21,7 @@ import { samplePath, projectPointPath } from './math2d.js';
 import { findRoute } from './pathfinding.js';
 import { spawnCar, despawn } from './traffic.js';
 import { createDistricts } from './districts.js';
+import { demandMultiplier, scaledRest } from './daycycle.js';
 
 const MAX_CARS = 350;      // hard cap for perf
 const MAX_WAITING = 60;    // cap on queued retry trips
@@ -144,7 +145,7 @@ export function seedResidents(dem, net, graph, fleet, perDistrict = 12, only = n
           crossNode: null, movFrom: null, movKey: null,
           conn: null, nextEdgeId: null, nextLaneIdx: 0, container: null,
           parkEdgeId: spot.edgeId, parkNode: spot.parkNode,
-          parkUntil: fleet.simT + 4 + Math.random() * 26, // staggered wake-up
+          parkUntil: fleet.simT + scaledRest(fleet.simT, 4 + Math.random() * 26), // staggered wake-up (rush hour shortens rests)
           parkRetries: 0,
           fuel: 1,
           destDistrict: name, exitTrip: false,
@@ -157,10 +158,13 @@ export function seedResidents(dem, net, graph, fleet, perDistrict = 12, only = n
 }
 
 export function demandTick(dem, net, graph, fleet, dt) {
+  // rush hour (plan.md M2): the day-cycle multiplier scales the portal spawn
+  // cadence — the city swells at 08:00/17:30 and calms overnight
+  const mult = demandMultiplier(fleet.simT);
   // portal spawns: the only source of NEW cars
   for (const r of dem.routes) {
     if (!dem.portals.has(r.from)) continue;
-    r.t -= dt;
+    r.t -= dt * mult;
     while (r.t <= 0) {
       r.t += 1 / r.rate;
       trySpawn(dem, net, graph, fleet, r.from, r.to, r.types, null, r.toType);
@@ -216,7 +220,7 @@ function parkedPhase(dem, net, graph, fleet) {
         destDistrict: r.to,
         exitTrip: dem.portals.has(r.to),
       });
-      if (res === 'busy') { car.parkUntil = fleet.simT + 1; placed = true; break; } // spot occupied, retry
+      if (res === 'busy') { car.parkUntil = fleet.simT + scaledRest(fleet.simT, 1); placed = true; break; } // spot occupied, retry
       if (res) { placed = true; break; }
     }
     if (!placed) {
@@ -230,7 +234,7 @@ function parkedPhase(dem, net, graph, fleet) {
         if (res === 'busy') { car.parkUntil = fleet.simT + 1; placed = true; }
         else if (res) placed = true;
       }
-      if (!placed) car.parkUntil = fleet.simT + 2; // re-roll soon
+      if (!placed) car.parkUntil = fleet.simT + scaledRest(fleet.simT, 2); // re-roll soon
     }
   }
 }

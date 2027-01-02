@@ -34,6 +34,42 @@ for (const [name, h] of [['noon', 13], ['night', 0], ['dawn', 7]]) {
   console.log(`saved test/shots/u-daynight-${name}.png`);
 }
 
+// build an avenue × street lighted junction near Housing North and screenshot
+const built = await page.evaluate(async () => {
+  const g = window.__game;
+  const { addSegment, commitPath, validateSegment } = await import('./js/core/roadgraph.js');
+  let stub = null;
+  outer:
+  for (const key of g.net.anchors.get('Housing North') ?? []) {
+    const n = g.graph.nodes.get(key);
+    if (!n) continue;
+    for (const dir of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const a = { x: n.x, z: n.z };
+      const b = { x: n.x + dir[0] * 160, z: n.z + dir[1] * 160 };
+      if (validateSegment(g.net, a, b, 'street').ok) { stub = { a, b }; break outer; }
+    }
+  }
+  if (!stub) return false;
+  addSegment(g.net, { pts: [stub.a, stub.b], type: 'street', costPaid: 0 });
+  const c = { x: (stub.a.x + stub.b.x) / 2, z: (stub.a.z + stub.b.z) / 2 };
+  let dx = stub.b.x - stub.a.x, dz = stub.b.z - stub.a.z;
+  const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+  const r = commitPath(g.net, [
+    { x: c.x - dz * 70, z: c.z + dx * 70 },
+    { x: c.x + dz * 70, z: c.z - dx * 70 },
+  ], 'avenue', 0);
+  if (r.error) return false;
+  g.rebuildNetwork();
+  // glide the camera onto the junction
+  const jn = [...g.graph.nodes.values()].find((n) => n.light);
+  if (jn) { g.controls.target.set(jn.x, 2, jn.z); g.camera.position.set(jn.x + 55, 42, jn.z + 55); }
+  return !!jn;
+});
+console.log('lighted junction built:', built);
+await page.waitForTimeout(500);
+await page.screenshot({ path: 'test/shots/u-signals-day.png' });
+console.log('saved test/shots/u-signals-day.png');
+
 await browser.close();
 server.closeAllConnections?.();
 server.close();

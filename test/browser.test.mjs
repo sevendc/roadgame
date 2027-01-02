@@ -1261,6 +1261,62 @@ try {
   check('the sun/light rides its arc with the clock', bar1.sunPos !== bar0.sunPos,
     `${bar0.sunPos} → ${bar1.sunPos}`);
 
+  // 20c. adaptive traffic lights (plan.md M2): an avenue × street junction
+  //      qualifies for lights — a signal head appears per approach arm and
+  //      its aspect color tracks the live phase
+  const lightTest = await page.evaluate(async () => {
+    const g = window.__game;
+    const { addSegment, commitPath, validateSegment } = await import('./js/core/roadgraph.js');
+    // a fresh unlocked street stub from a district anchor (runtime-planned),
+    // then an avenue crossing it perpendicular via commitPath (proper
+    // crossing split → a lighted 4-way). Locked district roads reject
+    // crossings, so the target must be player-built.
+    let stub = null;
+    outer:
+    for (const d of g.districts.list) {
+      for (const key of g.net.anchors.get(d.name) ?? []) {
+        const n = g.graph.nodes.get(key);
+        if (!n) continue;
+        for (const dir of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const a = { x: n.x, z: n.z };
+          const b = { x: n.x + dir[0] * 160, z: n.z + dir[1] * 160 };
+          if (validateSegment(g.net, a, b, 'street').ok) { stub = { a, b }; break outer; }
+        }
+      }
+    }
+    if (!stub) return { ok: false, reason: 'no stub direction' };
+    addSegment(g.net, { pts: [stub.a, stub.b], type: 'street', costPaid: 0 });
+    const c = { x: (stub.a.x + stub.b.x) / 2, z: (stub.a.z + stub.b.z) / 2 };
+    let dx = stub.b.x - stub.a.x, dz = stub.b.z - stub.a.z;
+    const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+    let r = null;
+    for (const span of [80, 60, 50]) {
+      r = commitPath(g.net, [
+        { x: c.x - dz * span, z: c.z + dx * span },
+        { x: c.x + dz * span, z: c.z - dx * span },
+      ], 'avenue', 0);
+      if (!r.error) break;
+    }
+    if (r.error) return { ok: false, reason: r.error };
+    g.rebuildNetwork();
+    return { ok: true, signals: g.signals.count, states: g.signals.states() };
+  });
+  if (lightTest.ok) {
+    check('avenue crossing grows signal heads', lightTest.signals > 0 && lightTest.states.length === lightTest.signals);
+    const hexes = new Set(lightTest.states.map((s) => s.hex));
+    const aspectChanges = await page.evaluate(async () => {
+      const g = window.__game;
+      const c0 = g.signals.states().map((s) => s.hex).join(',');
+      await new Promise((r) => setTimeout(r, 4500)); // ≥ one min-green + clearance
+      const c1 = g.signals.states().map((s) => s.hex).join(',');
+      return c0 !== c1;
+    });
+    check('signal aspects are valid colors', [...hexes].every((h) => [0x39d353, 0xffc23d, 0xff5148].includes(h)));
+    check('signal aspects change with the phases', aspectChanges);
+  } else {
+    console.log('  skip  signal junction: no valid avenue placement right now');
+  }
+
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   // noisetex.md P3: zero bitmap-texture requests — textures are procedural
   const texFetches = await page.evaluate(() => performance.getEntriesByType('resource')

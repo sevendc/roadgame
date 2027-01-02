@@ -22,6 +22,7 @@ import { clockLabel, phaseGlyph, dayOf, hourOfDay } from './core/daycycle.js';
 import { createCongestionLayer } from './render/congestion.js';
 import { createFuelLayer } from './render/fuelLayer.js';
 import { createDayNight } from './render/daynight.js';
+import { createSignals } from './render/signals.js';
 import { createBuildTools } from './ui/buildtools.js';
 import { createMapNetwork, TEST_MAP } from './data/maps/testmap.js';
 import { buildGraph, ensureAnchors } from './core/roadgraph.js';
@@ -377,6 +378,10 @@ congLayer.rebuild(graph, net);
 // day/night graphics (plan.md M2): the sun/moon arc, sky palette, fog and
 // scene lights follow the in-game clock
 const dayNight = createDayNight({ sun, hemi, sky: cityFx.sky, scene });
+// adaptive traffic-light visuals (plan.md M2): masts + aspect heads at every
+// lighted junction, rebuilt with the road network
+const signals = createSignals(scene);
+signals.rebuild(graph);
 // static parked cars: seeded by the session so a restored save renders the
 // same parked fleet (cosmetic, but restores should match)
 vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
@@ -461,6 +466,7 @@ const state = {
     roads = rebuildRoads(scene, net);
     trees.update(net);
     congLayer.rebuild(graph, net); // band topology follows the network
+    signals.rebuild(graph); // light masts follow the lighted junctions
   }
   build = createBuildTools({
     scene,
@@ -549,7 +555,8 @@ window.__game = {
   layers, // U6 tests: map-layer toggles
   congLayer,
   fuelLayer,
-  dayNight,
+  dayNight, // graphics cycle state
+  signals,
   service,
   stationRenderer,
   rebuildNetwork, // test handle: rebuild graph + renderers after raw net edits
@@ -612,6 +619,7 @@ function frame() {
   congT += dt;
   if (congT > 0.5) { congT = 0; congLayer.refresh(graph); }
   fuelLayer.tick(service.stations, net);
+  signals.tick(); // light aspects track the live phase state
 
   hudT += dt;
   if (hudT > 0.2) {
@@ -704,6 +712,7 @@ function onGrow(grown) {
   disposeRoads(scene, roads);
   roads = rebuildRoads(scene, net);
   congLayer.rebuild(graph, net); // new streets + new terrain heights
+  signals.rebuild(graph); // light masts follow the new junctions
   buildings.rebuild(districts, net);
   trees.refresh();
   vehicles.setParked(net);
@@ -722,6 +731,7 @@ function onBud(budded) {
   disposeRoads(scene, roads);
   roads = rebuildRoads(scene, net);
   congLayer.rebuild(graph, net); // new streets + new terrain heights
+  signals.rebuild(graph); // light masts follow the new junctions
   buildings.rebuild(districts, net);
   trees.refresh();
   vehicles.setParked(net);

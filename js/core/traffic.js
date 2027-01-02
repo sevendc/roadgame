@@ -13,6 +13,7 @@ import { ROAD_TYPES, laneOffset } from '../data/roads.js';
 import { samplePath, clamp, segSegIntersect, projectPointPath, pathLength } from './math2d.js';
 import { findRoute } from './pathfinding.js';
 import { scaledRest } from './daycycle.js';
+import { initLight, isGreen, updateLight } from './intersections.js';
 
 const SIM = {
   S0: 2.0,       // IDM minimum standstill gap (m)
@@ -913,19 +914,30 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
             const nextEdgeId = car.route[car.edgeIdx + 1];
             const movKey = edge.id + '>' + nextEdgeId;
             const readyToCross = distToStop < SIM.GRANT_DIST && (car.v > 0.5 || distToStop < 4);
+            // adaptive lights (plan.md M2, js/core/intersections.js): a RED arm
+            // may not claim a slot — the car queues at the stop line (the
+            // virtual stopped leader below handles stopping, the "red light =
+            // virtual stationary vehicle" pattern from the research survey).
+            // Green arms claim exactly as before. On lighted junctions the
+            // adaptive cycle IS the fairness mechanism, so the starvation
+            // guard stands down there (it stays for unlighted junctions).
+            const lighted = !!node.light;
+            const green = !lighted || isGreen(node, edge.id);
             // highway traffic never yields at ramp merges: through movements are
             // granted immediately (ramp cars only join when no highway movement
-            // is registered, i.e. they wait for a gap)
+            // is registered, i.e. they wait for a gap) — highway junctions are
+            // never lighted (lightEligible refuses highway arms), so prio and
+            // lights never overlap
             const prio = edge.type === 'highway';
             // starvation guard: yield to a car with an active priority window
-            const yielding = !prio && starvedBy(fleet, graph, edge.to, car, edge.id, nextEdgeId);
+            const yielding = !lighted && !prio && starvedBy(fleet, graph, edge.to, car, edge.id, nextEdgeId);
             // exit space is mandatory for EVERY grant — a slot into a full
             // edge parks its holder at the junction box holding the whole
             // start arm (reproduced deadlock: the highway prio grant used to
             // skip this check and the highway jammed solid). Highway prio
             // still skips the conflict check (through movements merge freely).
             const exitOk = exitSpaceOk(fleet, graph, nextEdgeId, car.veh.length);
-            if (readyToCross && !yielding && exitOk && (prio || canJoin(graph, node, movKey))) {
+            if (readyToCross && green && !yielding && exitOk && (prio || canJoin(graph, node, movKey))) {
               node.crossing.set(car.id, movKey);
               car.crossNode = node;
               car.movKey = movKey;
@@ -960,6 +972,18 @@ export function trafficStep(fleet, graph, dt, hooks = {}) {
     // sample render position
     const r = samplePath(car.container.pts, car.container.cum, Math.min(car.s, car.container.length));
     car.x = r.x; car.z = r.z; car.hx = r.tx; car.hz = r.tz;
+  }
+
+  // adaptive traffic lights (plan.md M2, js/core/intersections.js): a slow
+  // per-node pass AFTER Phase C — the lane buckets are fresh, so per-axis
+  // demand is measured live and the phase machine advances on fleet.simT
+  fleet._lightsT = (fleet._lightsT ?? 0) + dt;
+  if (fleet._lightsT >= 0.25) {
+    fleet._lightsT = 0;
+    const edges = graph.edges;
+    for (const node of graph.nodes.values()) {
+      if (node.light) updateLight(node, fleet, edges);
+    }
   }
 
   // Phase D: driver mood (speech-bubble state, read by render/bubbles.js).

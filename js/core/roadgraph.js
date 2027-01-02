@@ -11,6 +11,7 @@ import {
   pathCum, pathLength, smoothPath, offsetPath, samplePath,
 } from './math2d.js';
 import { ROAD_TYPES, roadWidth, laneOffset } from '../data/roads.js';
+import { initLight } from './intersections.js';
 
 const EPS = 1.0;         // merge tolerance in meters
 const SMOOTH_R = 4;      // corner rounding radius at polyline interior vertices
@@ -485,6 +486,10 @@ export function buildGraph(net) {
   // findRoute's target lookup would otherwise miss it
   for (const key of net.nodes.keys()) gnode(key);
   for (const n of nodes.values()) n.controlled = n.out.length > 2;
+  // adaptive traffic lights (plan.md M2, js/core/intersections.js): qualify
+  // every controlled junction and plan its axis groups — re-derived on every
+  // rebuild (grants re-request after edits, nothing else needs to persist)
+  for (const n of nodes.values()) initLight(n, edges);
   return { nodes, edges };
 }
 

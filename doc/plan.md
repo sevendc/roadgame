@@ -1178,6 +1178,13 @@ enough for 300–800 active cars on a mid laptop.**
   - Low traffic × low traffic → uncontrolled (priority-to-right).
   - Arterial crosses anything → traffic lights with adaptive cycle timers.
   - 3+ arms of arterial roads or heavy left-turn demand → roundabout template.
+  - **Shipped 2027-01-02 (M2):** lights at controlled junctions with an
+    avenue arm and no highway arm (`js/core/intersections.js`); axes =
+    near-collinear approach pairs, demand-driven gap-out + adaptive max
+    green (10 + 6·demandMultiplier), all-red clearance between phases; the
+    light gates the grant while all conflict/slot/exit-space machinery
+    stays active. Highway junctions keep the prio rules; roundabouts
+    remain a v2 template. Visuals in `js/render/signals.js`.
 - No player placement in v1 (this keeps the interface simple); automatic selection can
   become "suggest then allow override" in v2.
 
@@ -1403,7 +1410,34 @@ traffic state → citymesh/vehicles (interpolated every frame)
       `skyPalette`, `lightState`, `sunTint`) are Node-tested
       (`test/daynight.test.mjs`); the E2E checks the bar cursor and the
       light position move with the clock.
-- [ ] Intersections: priority rules → adaptive lights
+- [x] Intersections: priority rules → adaptive lights (done 2027-01-02)
+      `js/core/intersections.js` (pure, Node-tested) implements §6.4's
+      "arterial crosses anything → traffic lights with adaptive cycle
+      timers": a controlled junction qualifies when it has an avenue arm and
+      no highway arm (street×street stays on conflict-grant rules; highway
+      junctions keep the never-yield prio so ramp merges and the interstate
+      are untouched). The junction's approach arms group into near-collinear
+      AXES (opposing directions share a green); the controller rotates green
+      windows between axes with an all-red clearance between phases, and the
+      timing is demand-adaptive: per-axis queues (cars within 50 m of the
+      stop line, read from the live lane buckets on a 0.25 s pass) drive
+      gap-out (green axis empty ≥1.5 s while another axis waits) and
+      demanded-axis selection, the green window caps at an adaptive max
+      (10 + 6·demandMultiplier — rush hour stretches cycles). The light
+      gates the GRANT only: green arms claim slots exactly as before
+      (permissive lefts still conflict-check), exitSpaceOk stays mandatory,
+      all slot-safeguard releases keep running, committed crossers ride
+      through phase changes, and the starvation guard stands down on
+      lighted nodes (the cycle is the fairness mechanism). State lives on
+      the graph node, re-derived on every rebuild. Visuals:
+      `js/render/signals.js` — a mast + single-aspect head per approach arm
+      at the stop-line's right corner, emissive color tracking the live
+      phase (green/amber-in-clearance/red), rebuilt with the road network.
+      Tests: `test/intersections.test.mjs` (eligibility incl. highway-arm
+      refusal, axis grouping, the full phase machine, a two-platoon
+      full-sim no-freeze run); the E2E builds an avenue×street junction via
+      commitPath and asserts signal heads appear and their aspects change
+      with the phases. Visual reference: `test/shots/u-signals-day.png`.
 - [x] Economy payouts, HUD stats
 
 ### Fuel & Service (planned — see [fuel.md](fuel.md))

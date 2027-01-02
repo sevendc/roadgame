@@ -1236,6 +1236,31 @@ try {
   }));
   check('clock advances with fast-forward', clock1.time !== clock0.time && clock1.day === clock0.day);
 
+  // 20b. day/night graphics (plan.md M2): the day-bar cursor moves and the
+  //      sun rides its arc (light position follows the in-game clock)
+  const bar0 = await page.evaluate(() => ({
+    cursor: document.getElementById('daybar-cursor')?.style.left,
+    sunPos: (() => {
+      const l = window.__game.scene.children.find((o) => o.isDirectionalLight);
+      return l ? `${Math.round(l.position.x)},${Math.round(l.position.y)}` : null;
+    })(),
+  }));
+  check('day progress bar with cursor exists', bar0.cursor !== undefined && bar0.cursor !== '');
+  await page.evaluate(() => window.__game.setTimeScale(8));
+  await page.waitForTimeout(2500); // ≈ 20 sim-s ≈ 1 game-hour
+  await page.evaluate(() => window.__game.setTimeScale(1));
+  const bar1 = await page.evaluate(() => ({
+    cursor: document.getElementById('daybar-cursor')?.style.left,
+    sunPos: (() => {
+      const l = window.__game.scene.children.find((o) => o.isDirectionalLight);
+      return l ? `${Math.round(l.position.x)},${Math.round(l.position.y)}` : null;
+    })(),
+  }));
+  check('day-bar cursor advances with the clock', bar1.cursor !== bar0.cursor,
+    `${bar0.cursor} → ${bar1.cursor}`);
+  check('the sun/light rides its arc with the clock', bar1.sunPos !== bar0.sunPos,
+    `${bar0.sunPos} → ${bar1.sunPos}`);
+
   // 5. final: no browser errors at all (incl. the growth rebuild cascade)
   // noisetex.md P3: zero bitmap-texture requests — textures are procedural
   const texFetches = await page.evaluate(() => performance.getEntriesByType('resource')

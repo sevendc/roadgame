@@ -18,9 +18,10 @@ import { createZoneTip } from './ui/zoneTip.js';
 import { createHUD } from './ui/hud.js';
 import { openDialog } from './ui/dialog.js';
 import { createLayers } from './ui/layers.js';
-import { clockLabel, phaseGlyph, dayOf } from './core/daycycle.js';
+import { clockLabel, phaseGlyph, dayOf, hourOfDay } from './core/daycycle.js';
 import { createCongestionLayer } from './render/congestion.js';
 import { createFuelLayer } from './render/fuelLayer.js';
+import { createDayNight } from './render/daynight.js';
 import { createBuildTools } from './ui/buildtools.js';
 import { createMapNetwork, TEST_MAP } from './data/maps/testmap.js';
 import { buildGraph, ensureAnchors } from './core/roadgraph.js';
@@ -373,6 +374,9 @@ const pusherFx = createPusherRenderer(scene);
 const congLayer = createCongestionLayer(scene);
 const fuelLayer = createFuelLayer(scene);
 congLayer.rebuild(graph, net);
+// day/night graphics (plan.md M2): the sun/moon arc, sky palette, fog and
+// scene lights follow the in-game clock
+const dayNight = createDayNight({ sun, hemi, sky: cityFx.sky, scene });
 // static parked cars: seeded by the session so a restored save renders the
 // same parked fleet (cosmetic, but restores should match)
 vehicles.setParked(net, mulberry32(seed ^ 0x51ab3f21));
@@ -545,6 +549,7 @@ window.__game = {
   layers, // U6 tests: map-layer toggles
   congLayer,
   fuelLayer,
+  dayNight,
   service,
   stationRenderer,
   rebuildNetwork, // test handle: rebuild graph + renderers after raw net edits
@@ -601,6 +606,7 @@ function frame() {
   cam.update(dt);
   inspector.tick(dt);
   cityFx.update(dt, cam.camera);
+  dayNight.update(fleet.simT); // sun/sky/lights follow the in-game clock
   // layers (ui-overhaul.md §7): congestion colors track the EMA (0.5 s, like
   // updateCongestion); fuel highlights rebuild lazily when the registry moves
   congT += dt;
@@ -635,7 +641,7 @@ function frame() {
       cars: fleet.cars.length,
       waiting: dem.waitingCount,
       incomePerMin: incomePerMin(econ),
-      clock: { time: clockLabel(fleet.simT), glyph: phaseGlyph(fleet.simT), day: dayOf(fleet.simT) },
+      clock: { time: clockLabel(fleet.simT), glyph: phaseGlyph(fleet.simT), day: dayOf(fleet.simT), hourPct: hourOfDay(fleet.simT) / 24 },
     });
   }
 

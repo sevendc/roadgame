@@ -1387,6 +1387,22 @@ traffic state → citymesh/vehicles (interpolated every frame)
       + a deterministic `Math.random`-stubbed integration: portal spawn
       attempts per game-hour run 35/20/6 for rush/midday/night). The E2E
       asserts the chip mirrors the live sim clock and advances at 8×.
+      **Graphics follow the cycle** (done 2027-01-02, `js/render/daynight.js`):
+      the sun (moon at night) visibly rides a 62°-apex arc across the sky —
+      east at dawn, south at noon, west at dusk — via the sky shader's
+      uSunDir/uSunColor uniforms (the moon is the same disc with a pale
+      tint). The dome palette, fog color and scene lights follow keyframed
+      sky colors (night blues → pre-dawn violet → sunrise amber → noon →
+      sunset red → dusk), the hemisphere light dims/cools at night and the
+      directional light warms at low sun; the light's position keeps a
+      minimum elevation so dawn shadows stay usable while the visible disc
+      kisses the horizon. A **day progress bar** in the clock chip shows the
+      full 24 h with colored bands (navy night, amber morning-rush peak,
+      midday blue, red evening-rush peak) and a white cursor at the current
+      time — the rush hours read at a glance. Pure helpers (`sunArc`,
+      `skyPalette`, `lightState`, `sunTint`) are Node-tested
+      (`test/daynight.test.mjs`); the E2E checks the bar cursor and the
+      light position move with the clock.
 - [ ] Intersections: priority rules → adaptive lights
 - [x] Economy payouts, HUD stats
 

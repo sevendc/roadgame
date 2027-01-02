@@ -84,6 +84,38 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #topbar .stat b { color: var(--text-bright); font-size: 14px; font-variant-numeric: tabular-nums; }
 #topbar .stat b.low { color: var(--danger); }
 #topbar .stat b.warn { color: var(--warn); }
+
+/* --- day progress bar (rush-hour preview, plan.md M2) ------------------------- */
+/* the full 24 h from midnight to midnight: deep night → dawn violet →
+   sunrise amber → morning-rush peak → midday blue → evening-rush red →
+   dusk violet → night. The white cursor marks the current time. */
+.daybar {
+  position: relative;
+  align-self: center;
+  width: 110px;
+  height: 7px;
+  border-radius: 4px;
+  overflow: visible;
+  background: linear-gradient(to right,
+    #16203c 0%, #101a33 14.6%, #1c2547 21%, #7a5a8a 24.5%,
+    #d98a4f 28.5%, #ffb347 33.3%, #d9b06a 40%,
+    #9fc3e8 50%, #b3c9de 60%, #d9a06a 67%,
+    #ff6a55 72.9%, #c97a5a 79%, #6a5a80 84%,
+    #232f52 91%, #16203c 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.daybar #daybar-cursor {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  left: 29.2%; /* 07:00 at boot (hourOfDay/24) */
+  width: 3px;
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.9);
+  transition: left 0.4s linear;
+}
+#topbar .stat .dim { color: var(--dim); }
 #topbar .version {
   align-self: center;
   padding-left: 10px;
@@ -615,6 +647,7 @@ body.ui-hidden #hud { visibility: hidden; }
   #topbar .stat b { font-size: 12px; }
   #timectl { border-left: none; padding-left: 0; }
   #timectl button { min-height: 36px; padding: 6px 10px; }
+  .daybar { width: 90px; }
 
   #tool-area {
     bottom: calc(6px + env(safe-area-inset-bottom, 0px));

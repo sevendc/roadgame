@@ -215,6 +215,7 @@ export function createCityScene(scene, districts) {
   return {
     water,
     waterFx, // controller: setReflections() (settings.md S1) + update/dispose
+    sky, // the sky dome mesh — daynight.js drives its palette/sun uniforms
     update(dt, camera = null) {
       waterFx.update(dt); // advances wave/ripple time uniforms
       // keep the sky sphere centred on the camera so it always surrounds the

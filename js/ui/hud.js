@@ -377,11 +377,13 @@ export function createHUD(onToolChange, onSpeedChange, onToast = null, techState
     stats.wait.textContent = s.waiting;
     stats.wait.classList.toggle('warn', s.waiting > 0);
     stats.income.textContent = `+$${s.incomePerMin}/min`;
-    // in-game clock (plan.md M2): time of day + game day
+    // in-game clock (plan.md M2): time of day + game day + day-bar cursor
     if (s.clock) {
       stats.time.textContent = s.clock.time;
       stats.glyph.textContent = s.clock.glyph;
       stats.day.textContent = s.clock.day;
+      const cursor = document.getElementById('daybar-cursor');
+      if (cursor) cursor.style.left = `${(s.clock.hourPct * 100).toFixed(2)}%`;
     }
   }
 
